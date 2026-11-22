@@ -40,9 +40,14 @@ Each snapshot covers 30 inclusive Pacific calendar days:
 - `lastDay` is 29 days after `firstDay`.
 - Events are expanded and filtered to that date range.
 
-The builder validates the assumptions used by the web application: rehearsals
-must be timed events, must not cross midnight, and must have valid titles and
-time ranges.
+The builder skips all-day calendar entries, such as logistics reminders, and
+logs a warning identifying each skipped entry. It validates the remaining
+events: rehearsals must not cross midnight and must have valid titles and time
+ranges. A feed with no timed events in range still fails rather than publishing
+an empty snapshot.
+
+Run the snapshot regression tests with `node --test Build-RehearsalSnapshot.test.mjs`
+(requires PowerShell 7).
 
 A snapshot has this general shape:
 

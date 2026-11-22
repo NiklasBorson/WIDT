@@ -138,10 +138,18 @@ $generatedAtUtc = [datetime]::UtcNow
 $pacificZone = Get-PacificTimeZone
 
 Write-Host "Fetching WIDT rehearsal calendar for $($firstDay.ToString('yyyy-MM-dd')) through $($lastDay.ToString('yyyy-MM-dd'))..."
-$occurrences = @(Get-RehearsalOccurrences -CalendarUrl $CalendarUrl -RangeStart $firstDay -RangeEnd $rangeEnd)
+$occurrences = @(
+    foreach ($occurrence in (Get-RehearsalOccurrences -CalendarUrl $CalendarUrl -RangeStart $firstDay -RangeEnd $rangeEnd)) {
+        if ($occurrence.IsAllDay) {
+            Write-Warning "Skipping all-day calendar event '$($occurrence.Summary)' on $($occurrence.Start.ToString('yyyy-MM-dd'))."
+            continue
+        }
+        $occurrence
+    }
+)
 
 if ($occurrences.Count -eq 0) {
-    throw 'The calendar returned no events in the snapshot range.'
+    throw 'The calendar returned no timed events in the snapshot range.'
 }
 
 $resolvedOutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
@@ -160,9 +168,6 @@ Get-ChildItem -LiteralPath $eventDirectory -Filter '*.ics' -File |
 $uniqueIds = [System.Collections.Generic.HashSet[string]]::new()
 $events = @(
     foreach ($occurrence in $occurrences) {
-        if ($occurrence.IsAllDay) {
-            throw "Snapshot event '$($occurrence.Summary)' on $($occurrence.Start.ToString('yyyy-MM-dd')) is all-day."
-        }
         if ($occurrence.Start.Date -ne $occurrence.End.Date) {
             throw "Snapshot event '$($occurrence.Summary)' spans multiple Pacific calendar days."
         }
