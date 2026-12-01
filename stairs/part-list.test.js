@@ -302,7 +302,7 @@ test("Parts inventory filters intersect module, subset, and stock category", () 
 });
 
 test("Stairway visibility partitions installed pieces by role instead of accumulating construction stages", () => {
-  const model = buildStairway(), leaves = model.partTree.getLeaves();
+  const model = buildStairway(undefined, { includeFirePole: true }), leaves = model.partTree.getLeaves();
   for (const [category, roles] of [
     ["foundation", ["leftCaster", "frontStepFrontBearing", "frontStepRearBearing", "supportCrossPiece",
       "frontStepLeftSupport", "frontStepRightSupport", "frontStepRightRearSupport"]],
@@ -315,6 +315,8 @@ test("Stairway visibility partitions installed pieces by role instead of accumul
     ["banister", ["newel", "newelInnerBlock", "frontSpindle", "rearSpindleBlock", "spindleShim", "rearSpindleInsert"]],
     ["ribs", ["sidingRib", "sidingStiffener", "frontRibSupportBlock", "rearPanelSupportBlock"]],
     ["siding", ["siding", "frontSiding"]],
+    ["fire-pole", ["pole", "baseSocket", "topSocket", "baseSocketBoltHead", "topSocketBoltHead",
+      "baseSocketBoltNut", "topSocketBoltNut", "baseJointGusset", "baseCrossPiece", "armLeft", "hookRight", "topGussetLeft"]],
   ]) {
     for (const role of roles) {
       const pieces = leaves.filter(node => node.key === role);
@@ -682,6 +684,36 @@ test("stock face cuts retain manufacturing identity and annotate only useful mea
   const endFeatures = getPartFeatures(original, { direction: [1, 0, 0] });
   assert.deepEqual(endFeatures.map(feature => feature.id), ["B1", "B2"]);
   assert.ok(endFeatures.every(feature => feature.angles.length === 1));
+});
+
+test("fire pole tapered sides expose their actual end angles and setbacks", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  for (const key of ["sideLeft", "sideRight"]) {
+    const piece = model.modules[3].pieces.find(piece => piece.key === key);
+    const description = piece.getDescription(), views = model.partTree.getStockViews(piece.id);
+    const outline = new Set(description.outline.map(edge => edge.from.join(",")));
+    for (const profile of Object.values(description.blank.profiles)) {
+      assert.deepEqual(new Set(profile.map(point => point.join(","))), outline,
+        `${key}: the cutting blank matches the rendered mitered outline`);
+    }
+    const cuts = description.edgeCuts.filter(cut => cut.axis === "length");
+    assert.equal(cuts.length, 2);
+    for (const cut of cuts) {
+      const xs = cut.points.map(point => point[0]);
+      const setback = Math.max(...xs) - Math.min(...xs);
+      assert.ok(setback > 0);
+      const angle = Math.atan(setback / description.blank.width) * 180 / Math.PI;
+      assert.ok(Math.abs(Math.abs(cut.miterDegrees) - angle) < 1e-7);
+      assert.ok(Math.abs(cut.bevelDegrees) < 1e-7, "The modeled cuts have no thickness bevel.");
+      for (const view of views.filter(view => Math.abs(view.direction[1]) === 1)) {
+        const feature = getPartFeatures(description, view, views).find(feature => feature.name === cut.name);
+        assert.ok(feature, `${key}: ${view.name} annotates ${cut.name}`);
+        assert.ok(feature.angles.some(value => Math.abs(value.valueDegrees - angle) < 1e-7));
+        assert.ok(feature.dimensions.some(value => value.property === "extent" &&
+          Math.abs(value.value - setback) < 1e-7));
+      }
+    }
+  }
 });
 
 test("inner newel block bevel appears only in the two views exposing its angle", () => {

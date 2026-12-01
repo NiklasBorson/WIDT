@@ -261,7 +261,7 @@ export function createPieces(model) {
         [c * model.innerRadius, 0, -s * model.innerRadius]);
       return new Piece({
         id, key, name, part, parentId, stepNumber, stepIndex, visibilityKey,
-        transform: composeTransforms(frame, component.getPlacement()),
+        transform: module.placement ? component.getPlacement() : composeTransforms(frame, component.getPlacement()),
         category: component.material?.key === "particle-board" ? "particle-board"
           : component.category ?? PART_CATEGORIES[key] ?? (kind === "plywood" ? "plywood" : null),
       });
@@ -282,6 +282,7 @@ export function createPieces(model) {
     });
     pieces.push(...Object.entries(module.boards).map(([key, board]) =>
       leaf(board, key, board.name, null, key,
+        module.category === "fire-pole" ? "fire-pole" :
         ["siding", "sidingStiffener", "sidingStiffenerUpper", "sidingRib", "sidingRib2", "sidingRib3",
           "intermediateSidingRib", "intermediateSidingRib2", "intermediateSidingRib3"].includes(key)
           ? "siding" : "supportBeams")));
@@ -301,7 +302,7 @@ export class PieceTree {
     const modules = model.modules.map((module, moduleIndex) => {
       const key = `module-${moduleIndex + 1}`, id = `${rootId}/${key}`;
       return Object.freeze({
-        id, key, name: `Module ${moduleIndex + 1}`, kind: "module",
+        id, key, name: module.name ?? `Module ${moduleIndex + 1}`, kind: "module",
         module, parentId: rootId,
         children: module.pieces, getDescription: () => null,
       });
@@ -358,7 +359,7 @@ export class PieceTree {
     const module = ancestors.find(node => node.kind === "module").module;
     const step = node.stepNumber === null ? null : module.steps[node.stepNumber - module.startIndex - 1];
     const relative = step ? (node.stepNumber - module.startIndex - 1) * step.angle : 0;
-    const angle = relative + (step ? step.angle / 2 : module.steps.length * module.steps[0].angle / 2);
+    const angle = relative + (step ? step.angle / 2 : module.steps.length ? module.steps.length * module.steps[0].angle / 2 : 0);
     const cosine = Math.cos(angle), sine = Math.sin(angle);
     const frame = [
       { positive: "Right", negative: "Left", direction: [cosine, 0, -sine] },

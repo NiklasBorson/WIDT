@@ -23,6 +23,7 @@ export const PART_VISIBILITY_CATEGORIES = Object.freeze([
   { key: "banister", label: "Banister" },
   { key: "ribs", label: "Ribs" },
   { key: "siding", label: "Siding" },
+  { key: "fire-pole", label: "Fire pole" },
 ].map(Object.freeze));
 
 const foundationRoles = new Set([
@@ -57,6 +58,7 @@ function partStage(node) {
 }
 
 export function partVisibilityCategory(node) {
+  if (node.category === "fire-pole") return "fire-pole";
   if (["riser", "frontUprightBrace"].includes(node.key)) return "risers";
   if (uprightBlockRoles.has(node.key)) return "uprights";
   const stage = partStage(node);
@@ -67,6 +69,7 @@ export function partVisibilityCategory(node) {
 }
 
 function partSubsets(node) {
+  if (node.category === "fire-pole") return [];
   const stage = partStage(node);
   return PART_SUBSETS.slice(PART_SUBSETS.findIndex(({ key }) => key === stage))
     .map(({ key }) => key).filter(Boolean);

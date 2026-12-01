@@ -3231,7 +3231,248 @@ export class Step {
   }
 }
 
-export function buildStairway(stairWidth = TREAD_WIDTH) {
+export const FIRE_POLE_DIMENSIONS = Object.freeze({
+  diameter: 1.5, topHeight: 121, wallOffset: 24,
+  baseWidth: 72, topWidth: 36, baseDepth: 48, armLength: 48, baseSocketLength: 6, topSocketLength: 6,
+  roofHeight: TOTAL_HEIGHT, battlementHeight: 36, gussetWidth: 12, plywoodThickness: 3 / 8,
+});
+
+class FirePoleBoard extends Board {
+  constructor({ length, width = FRAME_WIDTH, thickness = FRAME_THICKNESS, placement,
+    plywood = false, hole = null, endOffset = 0, outline = null, material = PINE, stock = ONE_BY_FOUR_STOCK }) {
+    super({ length, width, thickness, material: plywood ? PLYWOOD : material,
+      stock: plywood ? { kind: "plywood", thickness } : stock });
+    this.placement = placement;
+    this.endOffset = endOffset;
+    const nearOffset = Math.max(0, -endOffset), farOffset = Math.max(0, endOffset);
+    this.profile = {
+      outline: (outline ?? [[nearOffset, 0], [length - farOffset, 0],
+        [length - nearOffset, width], [farOffset, width]])
+        .map((from, i, points) => ({ type: "line", from, to: points[(i + 1) % points.length] })),
+      holes: hole ? [[0, -Math.PI].map(startAngle => ({
+        type: "arc", center: hole, radius: FIRE_POLE_DIMENSIONS.diameter / 2,
+        startAngle, sweepRadians: -Math.PI,
+      }))] : [],
+    };
+  }
+
+  getPlacement() { return this.placement; }
+
+  getBlankShape() {
+    const blank = super.getBlankShape();
+    if (this.endOffset) {
+      blank.vertices = [0, this.thickness].flatMap(y =>
+        this.profile.outline.map(({ from: [x, z] }) => [x, y, z]));
+    }
+    return blank;
+  }
+
+  getManufacturingDescription() {
+    return { ...super.getManufacturingDescription(), outline: this.profile.outline,
+      ...(this.profile.holes.length ? { holes: this.profile.holes } : {}) };
+  }
+
+  createStockGeometry() {
+    return extrudeProfile(this.profile, this.thickness, this.color, this.grain, 0.001);
+  }
+}
+
+function createFirePoleModule() {
+  const d = FIRE_POLE_DIMENSIONS, t = FRAME_THICKNESS, w = FRAME_WIDTH;
+  const heading = Math.PI * 5 / 4, radius = INNER_RADIUS + d.wallOffset;
+  const placement = placementMatrix([
+    [-Math.sin(heading), 0, -Math.cos(heading)], [0, 1, 0],
+    [Math.cos(heading), 0, -Math.sin(heading)],
+  ], [radius * Math.cos(heading), 0, -radius * Math.sin(heading)]);
+  const boards = {};
+  const add = (key, name, options) => {
+    const board = new FirePoleBoard(options);
+    board.name = name;
+    board.category = "fire-pole";
+    boards[key] = board;
+  };
+  const flat = (origin, axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) =>
+    placementMatrix(axes, origin);
+  const rise = d.topHeight + t, depth = d.baseDepth - w;
+  const slopeLength = Math.hypot(rise, depth);
+  const normal = [0, depth / slopeLength, rise / slopeLength];
+  const frameFaceAxes = [[1, 0, 0], normal, [0, -normal[2], normal[1]]];
+  // Clear the sloping gussets at the upper back edge of the square cross-piece.
+  const baseCrossSetback = t * depth / rise;
+  add("baseCrossPiece", "Fire pole - base cross-piece", {
+    length: d.baseWidth, placement: flat([-d.baseWidth / 2, 0, d.baseDepth - w * 1.5 - baseCrossSetback]),
+  });
+  add("baseStemLower", "Fire pole - lower base stem", {
+    length: d.baseDepth - w - baseCrossSetback,
+    placement: flat([w / 2, 0, -w / 2], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]),
+  });
+  add("baseSocket", "Fire pole - 6-inch 2x4 bottom socket block", {
+    length: d.baseSocketLength, thickness: TWO_BY_FOUR_STOCK.thickness,
+    material: DOUGLAS_FIR, stock: TWO_BY_FOUR_STOCK, hole: [w / 2, w / 2],
+    placement: flat([w / 2, t, -w / 2], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]),
+  });
+  add("baseJointGusset", "Fire pole - base T-joint gusset", {
+    length: d.gussetWidth, width: d.gussetWidth, thickness: d.plywoodThickness, plywood: true,
+    outline: [[0, d.gussetWidth], [d.gussetWidth / 2, 0], [d.gussetWidth, d.gussetWidth]],
+    placement: flat([-d.gussetWidth / 2, t, d.baseDepth - w / 2 - d.gussetWidth - baseCrossSetback]),
+  });
+  add("topCrossPieceUpper", "Fire pole - top cross-piece", {
+    length: d.topWidth, placement: flat([-d.topWidth / 2, d.topHeight, -w / 2]),
+  });
+  add("topSocket", "Fire pole - 6-inch 2x4 top socket block", {
+    length: d.topSocketLength, thickness: TWO_BY_FOUR_STOCK.thickness,
+    material: DOUGLAS_FIR, stock: TWO_BY_FOUR_STOCK, hole: [d.topSocketLength / 2, w / 2],
+    placement: flat([-d.topSocketLength / 2, d.topHeight - TWO_BY_FOUR_STOCK.thickness, -w / 2]),
+  });
+  const boltHeadRadius = 0.75 / Math.sqrt(3);
+  const boltHeadGeometry = extrudeFootprint(Array.from({ length: 6 }, (_, i) =>
+    [boltHeadRadius * Math.cos(i * Math.PI / 3), boltHeadRadius * Math.sin(i * Math.PI / 3)]),
+  0, 0.25, [0.55, 0.58, 0.62], { direction: [0, 1, 0], endFaces: [0, 1], solidColor: true });
+  for (const key of ["baseSocket", "topSocket"]) {
+    const socket = boards[key], center = socket.profile.holes[0][0].center;
+    for (const [end, sign, label] of [["Head", 1, "bolt head"], ["Nut", -1, "nut"]]) {
+      const headPlacement = composeTransforms(socket.getPlacement(),
+        flat([center[0], socket.thickness / 2, sign > 0 ? socket.width : 0],
+          [[1, 0, 0], [0, 0, sign], [0, -sign, 0]]));
+      const name = `Fire pole - socket ${label}`;
+      boards[`${key}Bolt${end}`] = {
+        partKind: "hardware", name, category: "fire-pole",
+        getPlacement: () => headPlacement,
+        getPartDescription: () => ({
+          kind: "hardware", productKey: `fire-pole-concept-socket-bolt-${end.toLowerCase()}`,
+          category: "Fire pole", productName: name,
+          summary: "Hexagonal through-bolt end marker, aligned with the opposite end and the pole.",
+          specifications: ["Illustrative hexagon: 3/4 in across flats, projecting 1/4 in from the socket."],
+          note: "Head and nut markers only. Dimensions are illustrative; bolt shafts, washers, cross-drilled holes and threads are not modeled.",
+        }),
+        createDesign: () => ({ geometry: boltHeadGeometry }),
+      };
+    }
+  }
+  for (const sign of [-1, 1]) {
+    const side = sign < 0 ? "Left" : "Right";
+    const bottom = [sign * (d.baseWidth / 2 + t / 2), 0, depth + w / 2];
+    const top = [sign * (d.topWidth / 2 + t / 2), d.topHeight + t, w / 2];
+    const delta = top.map((value, i) => value - bottom[i]);
+    const length = Math.hypot(...delta), along = delta.map(value => value / length);
+    const across = [
+      along[1] * normal[2] - along[2] * normal[1],
+      along[2] * normal[0] - along[0] * normal[2],
+      along[0] * normal[1] - along[1] * normal[0],
+    ];
+    const magnitude = Math.hypot(...across);
+    const thicknessAxis = across.map(value => value / magnitude);
+    const widthAxis = normal.map(value => -value);
+    const endOffset = w * normal[1] / along[1];
+    const thicknessRise = Math.abs(thicknessAxis[1]) * t;
+    const origin = bottom.map((value, i) => value +
+      along[i] * thicknessRise / 2 / along[1] - thicknessAxis[i] * t / 2);
+    add(`side${side}`, "Fire pole - tapered-frame side", {
+      length: (d.topHeight + t - thicknessRise) / along[1] + endOffset,
+      endOffset, placement: flat(origin, [along, thicknessAxis, widthAxis]),
+    });
+    const planeOffset = origin.reduce((sum, value, i) => sum + value * thicknessAxis[i], 0);
+    const inSidePlane = (y, z) => [
+      (planeOffset + t - thicknessAxis[1] * y - thicknessAxis[2] * z) / thicknessAxis[0], y, z,
+    ];
+    const armDirectionLength = Math.hypot(thicknessAxis[2], thicknessAxis[0]);
+    const armAlong = [thicknessAxis[2] / armDirectionLength, 0, -thicknessAxis[0] / armDirectionLength];
+    const armThickness = thicknessAxis.map(value => -value);
+    const armWidth = [
+      armAlong[1] * armThickness[2] - armAlong[2] * armThickness[1],
+      armAlong[2] * armThickness[0] - armAlong[0] * armThickness[2],
+      armAlong[0] * armThickness[1] - armAlong[1] * armThickness[0],
+    ];
+    const armOrigin = inSidePlane(d.topHeight + t - w * armWidth[1], 0);
+    add(`arm${side}`, "Fire pole - roof arm", {
+      length: d.armLength, placement: flat(armOrigin, [armAlong, armThickness, armWidth]),
+    });
+    const hookAlong = armWidth;
+    const hookWidth = armAlong.map(value => -value);
+    const hookLength = (armOrigin[1] + Math.min(0, armThickness[1] * t) - d.roofHeight) / hookAlong[1];
+    const hookOrigin = armOrigin.map((value, i) =>
+      value + armAlong[i] * d.armLength - hookAlong[i] * hookLength);
+    add(`hook${side}`, "Fire pole - roof-contact leg", {
+      length: hookLength, placement: flat(hookOrigin, [hookAlong, armThickness, hookWidth]),
+    });
+    const outerNormal = thicknessAxis.map(value => sign * value);
+    const gussetWidth = armWidth.map(value => -sign * value);
+    const edgeOrigin = origin.map((value, i) => value + thicknessAxis[i] * (sign > 0 ? t : 0));
+    const edgeWidth = along.reduce((sum, value, i) => sum + value * armWidth[i], 0);
+    const edgeStartWidth = edgeOrigin.reduce((sum, value, i) => sum + (value - armOrigin[i]) * armWidth[i], 0);
+    const armCorner = edgeOrigin.map((value, i) => value + along[i] * (w - edgeStartWidth) / edgeWidth);
+    const hookCorner = armOrigin.map((value, i) => value +
+      armWidth[i] * w + thicknessAxis[i] * (sign > 0 ? 0 : -t));
+    const edgeLean = -d.gussetWidth * along.reduce((sum, value, i) => sum + value * armAlong[i], 0) / edgeWidth;
+    const nearOffset = Math.min(0, edgeLean);
+    for (const [joint, corner, offset, points] of [
+      ["Side", armCorner, nearOffset,
+        [[-nearOffset, 0], [d.gussetWidth - nearOffset, 0], [edgeLean - nearOffset, d.gussetWidth]]],
+      ["Hook", hookCorner, d.armLength - d.gussetWidth,
+        [[0, 0], [d.gussetWidth, 0], [d.gussetWidth, d.gussetWidth]]],
+    ]) {
+      const outline = sign > 0 ? points : points.map(([x, y]) => [x, d.gussetWidth - y]).reverse();
+      add(`arm${joint}Gusset${side}`, `Fire pole - arm ${joint.toLowerCase()} gusset`, {
+        length: Math.max(...points.map(([x]) => x)), width: d.gussetWidth,
+        plywood: true, thickness: d.plywoodThickness, outline,
+        placement: flat(corner.map((value, i) => value +
+          armWidth[i] * (sign > 0 ? 0 : -d.gussetWidth) + armAlong[i] * offset),
+        [armAlong, outerNormal, gussetWidth]),
+      });
+    }
+    const cornerAlong = (d.topHeight + t - edgeOrigin[1]) / along[1];
+    const topCorner = edgeOrigin.map((value, i) => value + along[i] * cornerAlong);
+    const taper = -along[0] * d.gussetWidth / (along[1] * normal[2] - along[2] * normal[1]);
+    const topPoints = sign < 0
+      ? [[-taper, 0], [d.gussetWidth - taper, 0], [0, d.gussetWidth]]
+      : [[0, 0], [d.gussetWidth, 0], [d.gussetWidth + taper, d.gussetWidth]];
+    add(`topGusset${side}`, "Fire pole - top corner gusset", {
+      length: d.gussetWidth + Math.abs(taper), width: d.gussetWidth, outline: topPoints,
+      plywood: true, thickness: d.plywoodThickness,
+      placement: flat([topCorner[0] + (sign < 0 ? taper : -d.gussetWidth), topCorner[1], topCorner[2]],
+        frameFaceAxes),
+    });
+    const bottomAlong = -edgeOrigin[1] / along[1];
+    const bottomCorner = edgeOrigin.map((value, i) => value + along[i] * bottomAlong);
+    const bottomTaper = Math.abs(taper);
+    const outline = sign < 0
+      ? [[bottomTaper, 0], [d.gussetWidth, d.gussetWidth], [0, d.gussetWidth]]
+      : [[d.gussetWidth - bottomTaper, 0], [d.gussetWidth, d.gussetWidth], [0, d.gussetWidth]];
+    add(`bottomGusset${side}`, "Fire pole - bottom corner gusset", {
+      length: Math.max(...outline.map(([x]) => x)), width: d.gussetWidth, outline,
+      plywood: true, thickness: d.plywoodThickness,
+      placement: flat([bottomCorner[0] - (sign > 0 ? d.gussetWidth : 0),
+        d.gussetWidth * normal[2], bottomCorner[2] - d.gussetWidth * normal[1]], frameFaceAxes),
+    });
+  }
+  const poleName = `Fire pole - ${d.diameter}-inch pole`, poleRadius = d.diameter / 2;
+  const pole = {
+    partKind: "hardware", name: poleName, category: "fire-pole",
+    getPlacement: () => flat([0, t, 0]),
+    getPartDescription: () => ({
+      kind: "hardware", productKey: `fire-pole-concept-${d.diameter}-inch`,
+      category: "Fire pole", productName: poleName,
+      summary: `Provisional ${d.diameter}-inch-diameter sliding pole; material, wall thickness and attachments unspecified.`,
+      specifications: [`Outside diameter: ${d.diameter} in`, `Length: ${d.topHeight - t} in`],
+      note: "Visualization only, not a selected or structurally validated product.",
+    }),
+    createDesign: () => ({
+      geometry: extrudeFootprint(Array.from({ length: 64 }, (_, i) =>
+        [poleRadius * Math.cos(i * Math.PI / 32), poleRadius * Math.sin(i * Math.PI / 32)]),
+      0, d.topHeight - t, [0.65, 0.67, 0.7], { direction: [0, 1, 0], endFaces: [0, 1], solidColor: true }),
+    }),
+  };
+  boards.pole = pole;
+  return {
+    name: "Fire pole", category: "fire-pole", startIndex: 0, steps: [], boards, placement,
+    dimensions: d,
+    assumptions: "Concept only. Battlement estimated at 36 in above the 85 in roof; battlements and " +
+      "reinforced roof contacts are not modeled. Socket fit, arm joints, gussets and end cuts are provisional. " +
+      "Fasteners, glue, material capacities and structural validation are not modeled.",
+  };
+}
+
+export function buildStairway(stairWidth = TREAD_WIDTH, { includeFirePole = false } = {}) {
   validateDimensions("Stairway", { stairWidth });
   const moduleCount = MODULE_COUNT, spindleShoulderAscent = RAILING_BOTTOM_ASCENT;
   const stepCount = STEP_COUNT;
@@ -3397,7 +3638,12 @@ export function buildStairway(stairWidth = TREAD_WIDTH) {
       "Bottom rib - rear section", bottomHeight);
   }
   const footprints = new Map();
+  if (includeFirePole) modules.push(createFirePoleModule());
   const moduleSeparation = (module, amount) => {
+    if (module.placement) {
+      return { rotation: 0, translation: [module.placement[8] * stairWidth * amount, 0,
+        module.placement[10] * stairWidth * amount] };
+    }
     const midpoint = (module.startIndex + module.steps.length / 2) * angle;
     const rotation = (midpoint - Math.PI / 4) * amount;
     const distance = stairWidth * amount, heading = midpoint + rotation;
@@ -3405,7 +3651,7 @@ export function buildStairway(stairWidth = TREAD_WIDTH) {
   };
   const model = {
     label: "Curved stairway",
-    stairWidth, stepCount, stepRise, landingRise, moduleCount, stepsPerModule, spindleShoulderAscent, steps, modules,
+    stairWidth, stepCount, stepRise, landingRise, moduleCount: modules.length, stepsPerModule, spindleShoulderAscent, steps, modules,
     totalHeight: TOTAL_HEIGHT,
     innerRadius: INNER_RADIUS,
     outerRadius: INNER_RADIUS + stairWidth,
@@ -3535,6 +3781,10 @@ export function buildStairway(stairWidth = TREAD_WIDTH) {
       if (!piece.part) throw new TypeError("An installation transform requires a Piece.");
       const module = this.partTree.getNode(piece.parentId).module;
       const { rotation: separationRotation, translation } = moduleSeparation(module, moduleExplosion);
+      if (module.placement) {
+        return composeTransforms(placementMatrix([[1, 0, 0], [0, 1, 0], [0, 0, 1]], translation),
+          composeTransforms(module.placement, piece.transform));
+      }
       const rotation = (module.startIndex + piece.stepIndex * explosion) * angle +
         separationRotation;
       const c = Math.cos(rotation), s = Math.sin(rotation);

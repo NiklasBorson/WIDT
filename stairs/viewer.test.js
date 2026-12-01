@@ -1331,7 +1331,7 @@ const stairwayCategories = PART_VISIBILITY_CATEGORIES.map(({ key }) => key);
 const initialCategories = ["foundation", "uprights", "step-framing"];
 
 function createControls({
-  reducedMotion = false, phoneLayout = false, buildModel = buildStairway, failOnError = true,
+  reducedMotion = false, phoneLayout = false, buildModel = () => buildStairway(), failOnError = true,
   search = `?show=${stairwayCategories.join("+")}`,
 } = {}) {
   const nodes = new Map();
@@ -2268,7 +2268,8 @@ test("popstate restores viewer state without rebuilding the fixed model", () => 
   const orientation = controls.mainViewer.orientation;
   const pan = [...controls.mainViewer.panOffset], zoom = controls.mainViewer.zoomFactor;
   controls.restoreURL(`?width=28&steps=8&modules=2&shoulderAscent=35&module=3&show=castle+ribs&part=${encodeURIComponent(part)}&other=keep#view`);
-  assert.deepEqual(builds, [[]]);
+  assert.deepEqual(builds.map(([width, options]) => [width, { ...options }]),
+    [[undefined, { includeFirePole: true }]]);
   assert.equal(controls.url.searchParams.get("part"), part);
   assert.equal(controls.url.searchParams.get("show"), "castle ribs");
   assert.equal(controls.url.searchParams.get("other"), "keep");
@@ -2298,7 +2299,8 @@ test("popstate restores viewer state without rebuilding the fixed model", () => 
   assert.equal(controls.node("#placement-tab").getAttribute("aria-selected"), "true");
   assert.equal(controls.node("#part-details-empty").hidden, false);
   assert.equal(controls.node("#view-notice").hidden, true);
-  assert.deepEqual(builds, [[]]);
+  assert.deepEqual(builds.map(([width, options]) => [width, { ...options }]),
+    [[undefined, { includeFirePole: true }]]);
 });
 
 test("viewer URLs hydrate all tabs, Parts visibility, filters, and an exact installed occurrence", () => {
@@ -2417,6 +2419,54 @@ test("invalid piece highlight URLs show notices and normalize without selecting 
   }
 });
 
+test("the Fire pole module supports visibility, selection, details, placement and URL restoration", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const controls = createControls({ buildModel: () => model, search: "" });
+  assert.equal(controls.node("#parts-module").children.length, 5);
+  assert.equal(controls.node("#parts-module").children[4].textContent, "Fire pole");
+  assert.equal(controls.node("#fire-pole-notice").hidden, true);
+  assert.deepEqual(controls.geometry,
+    expectedPartsGeometry(model, new PartInventory(model.partTree).filter().groups, null, initialCategories));
+  assert.deepEqual(controls.bounds, buildStairway().createGeometry());
+  controls.restoreURL("?module=4&show=castle+fire-pole");
+  assert.equal(controls.node("#view-notice").hidden, true);
+  assert.equal(controls.node("#fire-pole-notice").hidden, false);
+  assert.match(controls.node("#fire-pole-notice").textContent, /Battlement estimated at 36/);
+  assert.match(controls.node("#fire-pole-notice").textContent, /1 1\/2 in diameter/);
+  assert.match(controls.node("#fire-pole-notice").textContent, /top 121 in above floor; 24 in outside castle wall/);
+  assert.equal(controls.node("#parts-module").value, "4");
+  assert.ok(controls.geometry.positions.length);
+  assert.equal(controls.mainViewer.batches[3].footprint.positions.length, 0);
+  const inventory = new PartInventory(model.partTree), groups = inventory.filter({ moduleNumber: 4 }).groups;
+  assert.equal(controls.node("#parts-groups").children.length, groups.length);
+  for (const key of ["baseSocket", "topSocketBoltHead", "topSocketBoltNut"]) {
+    const group = groups.find(group => group.locations.some(location => location.id.endsWith(`/${key}`)));
+    controls.node("#parts-groups").children[groups.indexOf(group)].dispatch("click");
+    const part = controls.url.searchParams.get("part");
+    assert.match(part, /^stairway\/module-4\//);
+    controls.node("#details-tab").dispatch("click");
+    assert.equal(controls.node("#part-details-error").hidden, true);
+    assert.equal(controls.node("#part-view-layout").hidden, false);
+    controls.node("#placement-tab").dispatch("click");
+    assert.equal(controls.node("#part-details-error").hidden, true);
+    assert.equal(controls.node("#part-view-layout").hidden, false);
+    const saved = controls.url.search;
+    controls.restoreURL(saved);
+    assert.equal(controls.url.searchParams.get("part"), part);
+    assert.equal(controls.node("#parts-module").value, "4");
+  }
+  controls.node("#stairway-tab").dispatch("click");
+  controls.node("#view-fire-pole").checked = false;
+  controls.node("#view-fire-pole").dispatch("change");
+  assert.equal(controls.node("#fire-pole-notice").hidden, true);
+  assert.equal(controls.mainViewer.batches[3].geometry.positions.length, 0);
+  controls.node("#view-fire-pole").checked = true;
+  controls.node("#view-fire-pole").dispatch("change");
+  assert.ok(controls.mainViewer.batches[3].geometry.positions.length);
+  controls.node("#parts-clear-selection").dispatch("click");
+  assert.equal(controls.url.searchParams.has("part"), false);
+});
+
 test("assembly links restore exact piece highlights with visible module framing and no selected part", () => {
   const model = buildStairway(), inventory = new PartInventory(model.partTree);
   const controls = createControls({ buildModel: () => model, search: "" });
@@ -2512,7 +2562,8 @@ test("legacy model query settings are ignored and removed while preserving viewe
     search: `?width=30&width=invalid&steps=8&modules=2&shoulderAscent=35&module=2&subset=step-framing&part=${encodeURIComponent(part)}&parts=hidden&castle=shown&other=keep&other=also#view`,
     buildModel(...args) { builds.push(args); return model; },
   });
-  assert.deepEqual(builds, [[]]);
+  assert.deepEqual(builds.map(([width, options]) => [width, { ...options }]),
+    [[undefined, { includeFirePole: true }]]);
   assert.equal(model.stairWidth, 20);
   assert.equal(model.stepCount, 9);
   assert.equal(model.moduleCount, 3);
