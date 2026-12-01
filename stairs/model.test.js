@@ -245,6 +245,35 @@ test("fire pole bolt heads and opposite nuts are hexagonal, coaxial and outside 
   }
 });
 
+test("fire pole roof-contact legs have square ends, meet the arms at right angles and rest on the roof", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
+  const place = (matrix, point) => [0, 1, 2].map(axis => matrix[12 + axis] +
+    point.reduce((sum, value, i) => sum + matrix[i * 4 + axis] * value, 0));
+  for (const side of ["Left", "Right"]) {
+    const leg = pieces.get(`hook${side}`), arm = pieces.get(`arm${side}`);
+    const description = leg.getDescription();
+    const ends = description.edgeCuts.filter(cut => cut.axis === "length");
+    assert.equal(ends.length, 2);
+    for (const cut of ends) {
+      close(cut.miterDegrees, 0);
+      close(cut.bevelDegrees, 0);
+    }
+    assert.deepEqual(new Set(description.outline.map(edge => edge.from[0])),
+      new Set([0, leg.part.length]), `${side}: the rendered outline has square ends too`);
+    const inverse = inverseTransform(arm.transform);
+    for (const y of [0, leg.part.thickness]) for (const z of [0, leg.part.width]) {
+      const contact = place(inverse, place(leg.transform, [leg.part.length, y, z]));
+      close(contact[0], arm.part.length - z);
+      close(contact[1], y);
+      close(contact[2], 0);
+    }
+    const geometry = transformGeometry(leg.part.createGeometry(), leg.transform);
+    const ys = Array.from(geometry.positions).filter((_, i) => i % 3 === 1);
+    close(Math.min(...ys), model.totalHeight, 1e-4);
+  }
+});
+
 test("fire pole arms and leaning contact legs share the side planes with outside triangular gussets", () => {
   const model = buildStairway(undefined, { includeFirePole: true });
   const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));

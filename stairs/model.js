@@ -3243,6 +3243,7 @@ class FirePoleBoard extends Board {
     super({ length, width, thickness, material: plywood ? PLYWOOD : material,
       stock: plywood ? { kind: "plywood", thickness } : stock });
     this.placement = placement;
+    this.endOffset = endOffset;
     const nearOffset = Math.max(0, -endOffset), farOffset = Math.max(0, endOffset);
     this.profile = {
       outline: (outline ?? [[nearOffset, 0], [length - farOffset, 0],
@@ -3256,6 +3257,15 @@ class FirePoleBoard extends Board {
   }
 
   getPlacement() { return this.placement; }
+
+  getBlankShape() {
+    const blank = super.getBlankShape();
+    if (this.endOffset) {
+      blank.vertices = [0, this.thickness].flatMap(y =>
+        this.profile.outline.map(({ from: [x, z] }) => [x, y, z]));
+    }
+    return blank;
+  }
 
   getManufacturingDescription() {
     return { ...super.getManufacturingDescription(), outline: this.profile.outline,
@@ -3377,21 +3387,13 @@ function createFirePoleModule() {
     add(`arm${side}`, "Fire pole - roof arm", {
       length: d.armLength, placement: flat(armOrigin, [armAlong, armThickness, armWidth]),
     });
-    const hookAlongLength = Math.hypot(thicknessAxis[1], thicknessAxis[0]);
-    const hookAlong = [-thicknessAxis[1] / hookAlongLength, thicknessAxis[0] / hookAlongLength, 0];
-    const hookWidth = [
-      hookAlong[1] * armThickness[2] - hookAlong[2] * armThickness[1],
-      hookAlong[2] * armThickness[0] - hookAlong[0] * armThickness[2],
-      hookAlong[0] * armThickness[1] - hookAlong[1] * armThickness[0],
-    ];
-    const hookOffset = -w * hookWidth[1] / hookAlong[1];
-    const hookBottom = d.roofHeight - Math.min(0, armThickness[1] * t);
-    const hookTop = armOrigin[1] + Math.min(0, armThickness[1] * t);
-    const hookOrigin = inSidePlane(hookBottom - Math.max(0, -hookOffset) * hookAlong[1],
-      armAlong[2] * d.armLength);
+    const hookAlong = armWidth;
+    const hookWidth = armAlong.map(value => -value);
+    const hookLength = (armOrigin[1] + Math.min(0, armThickness[1] * t) - d.roofHeight) / hookAlong[1];
+    const hookOrigin = armOrigin.map((value, i) =>
+      value + armAlong[i] * d.armLength - hookAlong[i] * hookLength);
     add(`hook${side}`, "Fire pole - roof-contact leg", {
-      length: (hookTop - d.roofHeight - Math.abs(armThickness[1] * t)) / hookAlong[1] + Math.abs(hookOffset),
-      endOffset: hookOffset, placement: flat(hookOrigin, [hookAlong, armThickness, hookWidth]),
+      length: hookLength, placement: flat(hookOrigin, [hookAlong, armThickness, hookWidth]),
     });
     const outerNormal = thicknessAxis.map(value => sign * value);
     const gussetWidth = armWidth.map(value => -sign * value);

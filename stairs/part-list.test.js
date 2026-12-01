@@ -686,6 +686,36 @@ test("stock face cuts retain manufacturing identity and annotate only useful mea
   assert.ok(endFeatures.every(feature => feature.angles.length === 1));
 });
 
+test("fire pole tapered sides expose their actual end angles and setbacks", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  for (const key of ["sideLeft", "sideRight"]) {
+    const piece = model.modules[3].pieces.find(piece => piece.key === key);
+    const description = piece.getDescription(), views = model.partTree.getStockViews(piece.id);
+    const outline = new Set(description.outline.map(edge => edge.from.join(",")));
+    for (const profile of Object.values(description.blank.profiles)) {
+      assert.deepEqual(new Set(profile.map(point => point.join(","))), outline,
+        `${key}: the cutting blank matches the rendered mitered outline`);
+    }
+    const cuts = description.edgeCuts.filter(cut => cut.axis === "length");
+    assert.equal(cuts.length, 2);
+    for (const cut of cuts) {
+      const xs = cut.points.map(point => point[0]);
+      const setback = Math.max(...xs) - Math.min(...xs);
+      assert.ok(setback > 0);
+      const angle = Math.atan(setback / description.blank.width) * 180 / Math.PI;
+      assert.ok(Math.abs(Math.abs(cut.miterDegrees) - angle) < 1e-7);
+      assert.ok(Math.abs(cut.bevelDegrees) < 1e-7, "The modeled cuts have no thickness bevel.");
+      for (const view of views.filter(view => Math.abs(view.direction[1]) === 1)) {
+        const feature = getPartFeatures(description, view, views).find(feature => feature.name === cut.name);
+        assert.ok(feature, `${key}: ${view.name} annotates ${cut.name}`);
+        assert.ok(feature.angles.some(value => Math.abs(value.valueDegrees - angle) < 1e-7));
+        assert.ok(feature.dimensions.some(value => value.property === "extent" &&
+          Math.abs(value.value - setback) < 1e-7));
+      }
+    }
+  }
+});
+
 test("inner newel block bevel appears only in the two views exposing its angle", () => {
   const model = buildStairway();
   const node = model.partTree.getLeaves().find(node => node.key === "newelInnerBlock");
