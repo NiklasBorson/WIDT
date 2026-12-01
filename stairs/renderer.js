@@ -322,15 +322,20 @@ export class WebGLViewer {
     const minimum = [Infinity, Infinity, Infinity], maximum = [-Infinity, -Infinity, -Infinity];
     this.batches.forEach((batch, index) => {
       batch.transform = transforms[index];
+      if (!batch.boundsGeometry.positions.length) {
+        batch.worldBounds = null;
+        return;
+      }
       batch.worldBounds = geometryBounds(batch.boundsGeometry, batch.transform);
       for (let axis = 0; axis < 3; axis++) {
         minimum[axis] = Math.min(minimum[axis], batch.worldBounds.minimum[axis]);
         maximum[axis] = Math.max(maximum[axis], batch.worldBounds.maximum[axis]);
       }
     });
+    if (!minimum.every(Number.isFinite)) throw new Error("Camera framing requires nonempty model bounds.");
     this.center = minimum.map((value, axis) => (value + maximum[axis]) / 2);
     this.boundsSize = maximum.map((value, axis) => value - minimum[axis]);
-    this.orbitCenter = this.orbitBatch === null ? this.center : this.batches[this.orbitBatch].worldBounds.center;
+    this.orbitCenter = this.orbitBatch === null ? this.center : this.batches[this.orbitBatch].worldBounds?.center ?? this.center;
     let radiusSquared = 0;
     const measure = (x, y, z) => {
       radiusSquared = Math.max(radiusSquared,

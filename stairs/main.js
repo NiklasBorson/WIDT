@@ -168,6 +168,7 @@ try {
     }, "Piece highlights")));
     renderSelection();
     renderTabs();
+    showModel(model);
     return warnings;
   }
   function viewerTransforms() {
@@ -177,21 +178,26 @@ try {
   function modelGeometry(model) {
     if (meshCache?.model !== model) {
       const modules = model.partTree.root.children.map((node, index) => ({
+        category: node.module.category,
         bounds: model.createNodeGeometry(node.id),
         pieces: model.partTree.getLeaves(node.id).map(piece => ({
           node: piece, category: partVisibilityCategory(piece), geometry: model.createNodeGeometry(piece.id),
         })),
         footprint: model.createFootprintGeometry(null, false, true, 0, index + 1),
       }));
-      meshCache = { model, modules, bounds: combineGeometries(modules.map(module => module.bounds)) };
+      meshCache = { model, modules };
     }
     pickRanges = [];
     const castle = castleShown ? model.createCastleGeometry() : null;
-    const bounds = castle ? combineGeometries([meshCache.bounds, castle]) : meshCache.bounds;
     const moduleNumber = moduleFilter.value ? Number(moduleFilter.value) : null;
     const orbitKey = moduleNumber === null ? model.partTree.root.id : model.partTree.root.children[moduleNumber - 1].id;
     const visibleIds = new Set(filteredParts.flatMap(({ locations }) => locations.map(location => location.id)));
     const shown = new Set(visibilityControls.filter(({ input }) => input.checked).map(({ key }) => key));
+    const includeBounds = (module, index) => module.category !== "fire-pole" ||
+      shown.has("fire-pole") && (moduleNumber === null || moduleNumber === index + 1);
+    const bounds = combineGeometries([
+      ...meshCache.modules.filter(includeBounds).map(module => module.bounds), ...(castle ? [castle] : []),
+    ]);
     const transforms = model.getModuleTransforms(moduleExplosion);
     let triangleCount = 0;
     const batches = meshCache.modules.map((module, index) => {
@@ -207,7 +213,7 @@ try {
         }));
       const footprint = moduleNumber === null || moduleNumber === index + 1
         ? module.footprint : combineGeometries([]);
-      return { geometry, boundsGeometry: module.bounds, footprint,
+      return { geometry, boundsGeometry: includeBounds(module, index) ? module.bounds : combineGeometries([]), footprint,
         renderGeometry: combineGeometries([geometry, footprint]), transform: transforms[index] };
     });
     if (castle) {
@@ -260,8 +266,16 @@ try {
       `Castle top: ${formatLength(model.totalHeight)} in / ` +
       `Inside arc: ${formatLength(model.innerArcLength)} in / ` +
       `Inner radius: ${formatLength(model.innerRadius)} in`);
+    const firePole = model.modules.find(module => module.category === "fire-pole");
+    const firePoleNotice = document.querySelector("#fire-pole-notice");
+    firePoleNotice.textContent = firePole
+      ? `Fire pole concept: ${formatLength(firePole.dimensions.diameter)} in diameter; ` +
+        `top ${formatLength(firePole.dimensions.topHeight)} in above floor; ` +
+        `${formatLength(firePole.dimensions.wallOffset)} in outside castle wall. ${firePole.assumptions}` : "";
+    firePoleNotice.hidden = !firePole || !document.querySelector("#view-fire-pole").checked ||
+      Boolean(moduleFilter.value && model.modules[Number(moduleFilter.value) - 1] !== firePole);
   }
-  const model = buildStairway();
+  const model = buildStairway(undefined, { includeFirePole: true });
   const inventory = new PartInventory(model.partTree);
   renderFilters();
   showURLNotice(restoreViewState(window.location.search));
@@ -852,6 +866,7 @@ try {
     document.querySelector("#parts-results").scrollTop = 0;
     updateGeometry();
     showInformation();
+    showModel(model);
     syncURL();
   }
   clearSelectionButton.addEventListener("click", clearSelection);
@@ -987,6 +1002,7 @@ try {
   function applyVisibility() {
     try {
       castleShown = castleView.checked;
+      showModel(model);
       updateGeometry();
       syncURL();
     } catch (cause) {

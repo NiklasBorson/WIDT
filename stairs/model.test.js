@@ -2,20 +2,318 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   Board, OneByFour, NotchedBoard, Siding, Tread, BentPlywood, ProfiledPlywood, SUPPORT_BEAM_TOP_HEIGHT, SpindleShim, Caster, CASTER_DIMENSIONS, ThreadedFlange, THREADED_FLANGE_DIMENSIONS, MendingPlate, INNER_RADIUS,
-  ThreadedInsert, THREADED_INSERT_DIMENSIONS,
+  ThreadedInsert, THREADED_INSERT_DIMENSIONS, FIRE_POLE_DIMENSIONS,
   buildStairway, combineGeometries, PINE, DOUGLAS_FIR, PLYWOOD, PARTICLE_BOARD, TOTAL_HEIGHT,
   PANEL_STIFFENER_THICKNESS, PANEL_STIFFENER_WIDTH, PANEL_STIFFENER_BOTTOM_HEIGHT,
   PANEL_SUPPORT_BLOCK_BOTTOM_HEIGHT, PANEL_SUPPORT_BLOCK_LENGTH, Spindle,
   SIDING_RIB_THICKNESS, SIDING_RIB_WIDTH, SIDING_RIB_BLOCK_LENGTH,
 } from "./model.js";
 import { Piece } from "./parts.js";
-import { PartCatalog, transformGeometry } from "./part-design.js";
+import { PartCatalog, transformGeometry, inverseTransform } from "./part-design.js";
 import { PartInventory } from "./part-list.js";
 import { outlinePoint, outlineArea, outlineBounds, tessellateOutline, clipOutline, constructionTrapezoid, constructionTangentExtension, notchRectangle, constructionProfile, profileContains, reverseOutline } from "./plywood-outline.js";
 
 function close(actual, expected, tolerance = 1e-5) {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} differs from ${expected}`);
 }
+
+test("the optional fire pole is a separate module behind the castle without changing staircase geometry", () => {
+  const stairway = buildStairway(), scene = buildStairway(undefined, { includeFirePole: true });
+  assert.equal(stairway.moduleCount, 3);
+  assert.equal(scene.moduleCount, 4);
+  assert.equal(scene.partTree.root.children[3].name, "Fire pole");
+  assert.equal(scene.modules[3].steps.length, 0);
+  for (const module of stairway.partTree.root.children) {
+    assert.deepEqual(scene.createNodeGeometry(module.id), stairway.createNodeGeometry(module.id));
+  }
+  const d = FIRE_POLE_DIMENSIONS, module = scene.modules[3], origin = module.placement.slice(12, 15);
+  close(Math.hypot(origin[0], origin[2]), scene.innerRadius + d.wallOffset);
+  close(Math.atan2(-origin[2], origin[0]), -Math.PI * 3 / 4);
+  const pole = scene.createNodeGeometry("stairway/module-4/pole");
+  const ys = Array.from(pole.positions).filter((_, i) => i % 3 === 1);
+  close(Math.min(...ys), 0.75);
+  close(Math.max(...ys), 121);
+  close(Math.max(...ys) - module.dimensions.roofHeight, 36);
+  const localPole = module.pieces.find(piece => piece.key === "pole").part.createGeometry();
+  for (const axis of [0, 2]) {
+    const coordinates = Array.from(localPole.positions).filter((_, i) => i % 3 === axis);
+    close(Math.min(...coordinates), -0.75);
+    close(Math.max(...coordinates), 0.75);
+  }
+  for (const key of ["hookLeft", "hookRight"]) {
+    const hook = scene.createNodeGeometry(`stairway/module-4/${key}`);
+    const bottom = [];
+    for (let i = 0; i < hook.positions.length; i += 3) {
+      if (Math.abs(hook.positions[i + 1] - scene.totalHeight) < 1e-4) {
+        bottom.push([hook.positions[i], hook.positions[i + 2]]);
+      }
+    }
+    assert.ok(bottom.length);
+    assert.ok(bottom.every(point => Math.hypot(...point) < scene.innerRadius),
+      "The hook feet bear inside the castle roof perimeter.");
+  }
+});
+
+test("fire pole socket blocks and stock profiles match the provisional construction", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const module = model.modules[3], inventory = new PartInventory(model.partTree);
+  assert.deepEqual(inventory.issues, []);
+  const descriptions = new Map(module.pieces.map(piece => [piece.key, piece.getDescription()]));
+  assert.equal(descriptions.get("baseCrossPiece").cutLength, 72);
+  assert.equal(descriptions.has("baseStemUpper"), false);
+  for (const key of ["baseSocket", "topSocket"]) {
+    assert.equal(descriptions.get(key).cutLength, 6);
+    assert.equal(descriptions.get(key).stock.nominalSize, "2x4");
+    assert.equal(descriptions.get(key).stock.thickness, 1.5);
+  }
+  assert.equal(descriptions.get("topCrossPieceUpper").cutLength, 36);
+  for (const key of ["baseSocket", "topSocket"]) {
+    const piece = module.pieces.find(piece => piece.key === key);
+    const center = piece.part.holes[0][0].center;
+    const transform = piece.transform;
+    const point = [0, 1, 2].map(axis => transform[12 + axis] +
+      transform[axis] * center[0] + transform[8 + axis] * center[1]);
+    close(point[0], 0);
+    close(point[2], 0);
+    for (const arc of piece.part.holes[0]) assert.equal(arc.radius, 0.75);
+    const geometry = piece.part.createStockGeometry();
+    assert.equal(horizontalSurfaceCovers(geometry, center), false);
+    for (const axis of [0, 1]) for (const sign of [-1, 1]) {
+      const inside = center.map((value, i) => value + (i === axis ? sign * 0.7 : 0));
+      const outside = center.map((value, i) => value + (i === axis ? sign * 0.8 : 0));
+      assert.equal(horizontalSurfaceCovers(geometry, inside), false, `${key}: the pole fits inside the bore`);
+      assert.equal(horizontalSurfaceCovers(geometry, outside), true, `${key}: the bore is not oversized`);
+    }
+  }
+  assert.equal(descriptions.get("baseStemLower").holes, undefined);
+  assert.equal(descriptions.get("topCrossPieceUpper").holes, undefined);
+  for (const piece of module.pieces) {
+    assertBoardsGeometry(piece.part.createGeometry());
+    const matrix = model.getPieceTransform(piece.id);
+    const axes = [0, 4, 8].map(start => matrix.slice(start, start + 3));
+    for (const axis of axes) close(Math.hypot(...axis), 1);
+    for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) {
+      close(axes[i].reduce((sum, v, k) => sum + v * axes[j][k], 0), 0);
+    }
+    if (piece.kind !== "hardware") assert.equal(model.partTree.getStockViews(piece.id).length, 6);
+  }
+  const gussets = module.pieces.filter(piece => piece.kind === "plywood");
+  assert.equal(gussets.length, 9);
+  for (const piece of gussets) {
+    assert.equal(piece.part.thickness, 0.375);
+    assert.equal(piece.part.width, 12);
+    assert.equal(piece.part.outline.length, 3);
+  }
+  assert.match(module.assumptions, /Battlement estimated at 36/);
+  assert.equal(model.createFootprintGeometry(null, false, true, 0, 4).positions.length, 0);
+  assert.ok(model.modules[3].estimatedWeightLb > 0);
+});
+
+test("splitting the fire pole module translates every piece together without changing its orientation", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const batch = model.getModuleTransforms(1)[3];
+  for (const piece of model.modules[3].pieces) {
+    const installed = model.getPieceTransform(piece.id), separated = model.getPieceTransform(piece.id, 0, 1);
+    for (let i = 0; i < 12; i++) close(installed[i], separated[i]);
+    for (let axis = 0; axis < 3; axis++) {
+      close(separated[12 + axis] - installed[12 + axis], batch[12 + axis]);
+    }
+  }
+  close(Math.hypot(batch[12], batch[14]), model.stairWidth);
+});
+
+test("fire pole corner gussets meet the frame edges and the bottom cross-piece clears them with a wedge-shaped gap", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
+  const place = (matrix, point) => [0, 1, 2].map(axis => matrix[12 + axis] +
+    point.reduce((sum, value, i) => sum + matrix[i * 4 + axis] * value, 0));
+  const base = pieces.get("baseCrossPiece");
+  for (const [side, x] of [["Left", 0.75], ["Right", base.part.length - 0.75]]) {
+    const gusset = pieces.get(`bottomGusset${side}`);
+    const inverse = inverseTransform(gusset.transform), gaps = [];
+    for (const y of [0, base.part.thickness / 2, base.part.thickness]) {
+      const contact = place(inverse, place(base.transform, [x, y, base.part.width]));
+      gaps.push(-contact[1]);
+      assert.ok(horizontalSurfaceCovers(gusset.part.createGeometry(), [contact[0], contact[2]]));
+    }
+    close(gaps[2], 0);
+    assert.ok(gaps[0] > gaps[1] && gaps[1] > 0, `${side}: the unfilled gap tapers to the cross-piece's upper edge`);
+    const localCrossPiece = transformGeometry(transformGeometry(base.part.createGeometry(), base.transform), inverse);
+    const distances = Array.from(localCrossPiece.positions).filter((_, i) => i % 3 === 1);
+    assert.ok(Math.max(...distances) < 1e-5, `${side}: no cross-piece material overlaps the gusset`);
+    const corners = gusset.part.outline.map(edge => place(gusset.transform, [edge.from[0], 0, edge.from[1]]));
+    assert.equal(corners.filter(point => Math.abs(point[1]) < 1e-6).length, 2);
+    const geometry = transformGeometry(gusset.part.createGeometry(), gusset.transform);
+    const ys = Array.from(geometry.positions).filter((_, i) => i % 3 === 1);
+    close(Math.min(...ys), 0);
+  }
+  for (const key of ["sideLeft", "sideRight"]) {
+    const side = pieces.get(key), matrix = side.transform;
+    assert.ok(Math.abs(matrix[4]) > 0.98, `${key}: the broad face faces the cross-piece end`);
+    const geometry = transformGeometry(side.part.createGeometry(), matrix);
+    const ys = Array.from(geometry.positions).filter((_, i) => i % 3 === 1);
+    close(Math.min(...ys), 0);
+    close(Math.max(...ys), FIRE_POLE_DIMENSIONS.topHeight + 0.75);
+    for (const [join, y] of [["bottomGusset", 3], ["topGusset", FIRE_POLE_DIMENSIONS.topHeight - 2]]) {
+      const joint = pieces.get(`${join}${key === "sideLeft" ? "Left" : "Right"}`);
+      const along = (y - matrix[13] - matrix[5] * side.part.thickness / 2) / matrix[1];
+      const contact = place(inverseTransform(joint.transform),
+        place(matrix, [along, side.part.thickness / 2, 0]));
+      close(contact[1], 0);
+      assert.ok(horizontalSurfaceCovers(joint.part.createGeometry(), [contact[0], contact[2]]),
+        `${key}: the ${join} reaches the side edge`);
+    }
+  }
+});
+
+test("fire pole base T-joint gusset contacts both boards and its socket rests on the solid lower stem", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
+  const gusset = pieces.get("baseJointGusset"), inverse = inverseTransform(gusset.transform);
+  const place = (matrix, point) => [0, 1, 2].map(axis => matrix[12 + axis] +
+    point.reduce((sum, value, i) => sum + matrix[i * 4 + axis] * value, 0));
+  for (const key of ["baseStemLower", "baseCrossPiece"]) {
+    const piece = pieces.get(key);
+    const corners = piece.part.outline.map(edge =>
+      place(inverse, place(piece.transform, [edge.from[0], piece.part.thickness, edge.from[1]])));
+    for (const point of corners) close(point[1], 0);
+    assert.ok(contactArea(corners.map(([x, , z]) => [x, z]), gusset.part.outline.map(edge => edge.from)) > 0.1,
+      `The base T-joint gusset has surface contact with ${key}`);
+  }
+  const socket = pieces.get("baseSocket"), stem = pieces.get("baseStemLower");
+  const crossPiece = pieces.get("baseCrossPiece");
+  close(place(stem.transform, [stem.part.length, 0, 0])[2], crossPiece.transform[14]);
+  const gussetBack = Math.max(...gusset.part.outline.map(edge =>
+    place(gusset.transform, [edge.from[0], 0, edge.from[1]])[2]));
+  close(gussetBack, crossPiece.transform[14] + crossPiece.part.width);
+  close(socket.transform[13], stem.transform[13] + stem.part.thickness);
+  const bore = socket.part.holes[0][0].center;
+  const bottom = place(inverseTransform(stem.transform), place(socket.transform, [bore[0], 0, bore[1]]));
+  close(bottom[1], stem.part.thickness);
+  assert.ok(horizontalSurfaceCovers(stem.part.createGeometry(), [bottom[0], bottom[2]]),
+    "The socket bore leaves solid lower-stem wood under the pole.");
+});
+
+test("fire pole top socket fits beneath the single solid cross-piece without moving the pole top", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const pieces = model.modules[3].pieces;
+  const crossPieces = pieces.filter(piece => piece.key.startsWith("topCrossPiece"));
+  assert.equal(crossPieces.length, 1);
+  const crossPiece = crossPieces[0], socket = pieces.find(piece => piece.key === "topSocket");
+  close(crossPiece.part.thickness, 0.75);
+  close(socket.transform[13] + socket.part.thickness, crossPiece.transform[13]);
+  close(socket.transform[12], crossPiece.transform[12] + (crossPiece.part.length - socket.part.length) / 2);
+  close(socket.transform[14], crossPiece.transform[14]);
+  close(socket.part.width, crossPiece.part.width);
+  const pole = model.createNodeGeometry("stairway/module-4/pole");
+  close(Math.max(...Array.from(pole.positions).filter((_, i) => i % 3 === 1)), crossPiece.transform[13]);
+  assert.ok(horizontalSurfaceCovers(crossPiece.part.createStockGeometry(),
+    [crossPiece.part.length / 2, crossPiece.part.width / 2]),
+  "The single cross-piece closes the top socket over the pole.");
+});
+
+test("fire pole bolt heads and opposite nuts are hexagonal, coaxial and outside both socket faces", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
+  for (const key of ["baseSocket", "topSocket"]) {
+    const socket = pieces.get(key);
+    const socketTransform = model.getPieceTransform(socket.id), inverse = inverseTransform(socketTransform);
+    for (const [end, sign] of [["Head", 1], ["Nut", -1]]) {
+      const head = pieces.get(`${key}Bolt${end}`);
+      assert.equal(head.kind, "hardware");
+      const transform = model.getPieceTransform(head.id);
+      const center = [0, 1, 2].map(axis => inverse[12 + axis] +
+        transform.slice(12, 15).reduce((sum, value, i) => sum + inverse[i * 4 + axis] * value, 0));
+      const face = sign > 0 ? socket.part.width : 0;
+      close(center[0], socket.part.holes[0][0].center[0]);
+      close(center[1], socket.part.thickness / 2);
+      close(center[2], face);
+      const geometry = head.part.createGeometry();
+      const corners = new Set();
+      for (let i = 0; i < geometry.positions.length; i += 3) {
+        if (Math.abs(geometry.positions[i + 1]) < 1e-6) {
+          corners.add([geometry.positions[i].toFixed(5), geometry.positions[i + 2].toFixed(5)].join(","));
+        }
+      }
+      assert.equal(corners.size, 6, `${key}: the ${end} has a hexagonal mounting face`);
+      const local = transformGeometry(transformGeometry(geometry, transform), inverse);
+      const outward = Array.from(local.positions).filter((_, i) => i % 3 === 2)
+        .map(depth => sign * (depth - face));
+      close(Math.min(...outward), 0);
+      assert.ok(Math.max(...outward) > 0, `${key}: the ${end} projects out rather than into the block`);
+    }
+  }
+});
+
+test("fire pole arms and leaning contact legs share the side planes with outside triangular gussets", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
+  const dot = (a, b) => a.reduce((sum, value, i) => sum + value * b[i], 0);
+  const place = (matrix, point) => [0, 1, 2].map(axis => matrix[12 + axis] +
+    point.reduce((sum, value, i) => sum + matrix[i * 4 + axis] * value, 0));
+  const contact = (member, gusset) => {
+    const inverse = inverseTransform(gusset.transform);
+    return [0, member.part.thickness].reduce((area, face) => {
+      const points = member.part.outline.map(edge =>
+        place(inverse, place(member.transform, [edge.from[0], face, edge.from[1]])));
+      if (points.some(point => Math.abs(point[1]) > 1e-6)) return area;
+      return area + contactArea(points.map(([x, , z]) => [x, z]), gusset.part.outline.map(edge => edge.from));
+    }, 0);
+  };
+  for (const [side, sign] of [["Left", -1], ["Right", 1]]) {
+    const frame = pieces.get(`side${side}`), arm = pieces.get(`arm${side}`), hook = pieces.get(`hook${side}`);
+    const normal = frame.transform.slice(4, 7), offset = dot(normal, frame.transform.slice(12, 15));
+    for (const member of [arm, hook]) {
+      close(dot(normal, member.transform.slice(4, 7)), -1);
+      close(dot(normal, member.transform.slice(12, 15)), offset + frame.part.thickness);
+    }
+    for (const [joint, members] of [["Side", [frame, arm]], ["Hook", [arm, hook]]]) {
+      const gusset = pieces.get(`arm${joint}Gusset${side}`);
+      close(dot(normal, gusset.transform.slice(4, 7)), sign);
+      close(dot(normal, gusset.transform.slice(12, 15)), offset + (sign > 0 ? frame.part.thickness : 0));
+      for (const member of members) {
+        assert.ok(contact(member, gusset) > 0.1, `${side}: ${gusset.key} overlaps ${member.key}`);
+      }
+    }
+  }
+  const legs = ["Left", "Right"].map(side => pieces.get(`hook${side}`).transform.slice(0, 3));
+  assert.ok(dot(...legs) < 0.99, "The contact legs lean with their respective frame-side planes.");
+});
+
+test("fire pole upper gussets follow the upright edges and their adjoining cross-piece and arm edges", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
+  const place = (matrix, point) => [0, 1, 2].map(axis => matrix[12 + axis] +
+    point.reduce((sum, value, i) => sum + matrix[i * 4 + axis] * value, 0));
+  for (const [side, outside] of [["Left", 0], ["Right", 0.75]]) {
+    const frame = pieces.get(`side${side}`), arm = pieces.get(`arm${side}`);
+    const frameInverse = inverseTransform(frame.transform), armInverse = inverseTransform(arm.transform);
+    for (const key of [`topGusset${side}`, `armSideGusset${side}`]) {
+      const gusset = pieces.get(key);
+      const vertices = gusset.part.outline.map(edge =>
+        place(gusset.transform, [edge.from[0], 0, edge.from[1]]));
+      const edgeVertices = vertices.filter(vertex => {
+        const point = place(frameInverse, vertex);
+        return Math.abs(point[1] - outside) < 1e-6 && Math.abs(point[2]) < 1e-6;
+      });
+      assert.equal(edgeVertices.length, 2, `${key}: one whole edge follows the upright's outside edge`);
+      const top = [...vertices].sort((a, b) => b[1] - a[1]).slice(0, 2);
+      if (key.startsWith("arm")) {
+        for (const vertex of top) close(place(armInverse, vertex)[2], arm.part.width);
+      } else {
+        const crossPiece = pieces.get("topCrossPieceUpper");
+        for (const vertex of top) {
+          const point = place(inverseTransform(crossPiece.transform), vertex);
+          close(point[1], crossPiece.part.thickness);
+          close(point[2], crossPiece.part.width);
+        }
+        const point = place(inverseTransform(gusset.transform), place(crossPiece.transform,
+          [crossPiece.part.length / 2, crossPiece.part.thickness / 2, crossPiece.part.width]));
+        assert.ok(point[1] < 0, "The square cross-piece clears the sloping gusset below its top edge.");
+      }
+    }
+  }
+});
 
 function horizontalSurfaceCovers(mesh, point) {
   for (let i = 0; i < mesh.indices.length; i += 3) {

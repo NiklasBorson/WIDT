@@ -302,7 +302,7 @@ test("Parts inventory filters intersect module, subset, and stock category", () 
 });
 
 test("Stairway visibility partitions installed pieces by role instead of accumulating construction stages", () => {
-  const model = buildStairway(), leaves = model.partTree.getLeaves();
+  const model = buildStairway(undefined, { includeFirePole: true }), leaves = model.partTree.getLeaves();
   for (const [category, roles] of [
     ["foundation", ["leftCaster", "frontStepFrontBearing", "frontStepRearBearing", "supportCrossPiece",
       "frontStepLeftSupport", "frontStepRightSupport", "frontStepRightRearSupport"]],
@@ -315,6 +315,8 @@ test("Stairway visibility partitions installed pieces by role instead of accumul
     ["banister", ["newel", "newelInnerBlock", "frontSpindle", "rearSpindleBlock", "spindleShim", "rearSpindleInsert"]],
     ["ribs", ["sidingRib", "sidingStiffener", "frontRibSupportBlock", "rearPanelSupportBlock"]],
     ["siding", ["siding", "frontSiding"]],
+    ["fire-pole", ["pole", "baseSocket", "topSocket", "baseSocketBoltHead", "topSocketBoltHead",
+      "baseSocketBoltNut", "topSocketBoltNut", "baseJointGusset", "baseCrossPiece", "armLeft", "hookRight", "topGussetLeft"]],
   ]) {
     for (const role of roles) {
       const pieces = leaves.filter(node => node.key === role);
