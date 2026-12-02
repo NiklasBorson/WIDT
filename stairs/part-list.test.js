@@ -316,7 +316,8 @@ test("Stairway visibility partitions installed pieces by role instead of accumul
     ["ribs", ["sidingRib", "sidingStiffener", "frontRibSupportBlock", "rearPanelSupportBlock"]],
     ["siding", ["siding", "frontSiding"]],
     ["fire-pole", ["pole", "baseSocket", "topSocket", "baseSocketBoltHead", "topSocketBoltHead",
-      "baseSocketBoltNut", "topSocketBoltNut", "baseJointGusset", "baseCrossPiece", "armLeft", "hookRight", "topGussetLeft"]],
+      "baseSocketBoltNut", "topSocketBoltNut", "baseJointGusset", "baseCrossPiece", "armLeft", "hookRight",
+      "armHookGussetLeft", "armHookGussetInnerRight", "topGussetLeft"]],
   ]) {
     for (const role of roles) {
       const pieces = leaves.filter(node => node.key === role);

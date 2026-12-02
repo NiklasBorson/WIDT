@@ -812,7 +812,9 @@ try {
         { ...stockCamera, transparent: true });
       partViewsContainer.hidden = false;
       if (singleView) {
-        const sheetViews = { riser: "Front", siding: "Right", frontSiding: "Right", backPanel: "Back" };
+        const sheetViews = { riser: "Front", siding: "Right", frontSiding: "Right", backPanel: "Back",
+          armHookGussetLeft: "Left", armHookGussetRight: "Right",
+          armHookGussetInnerLeft: "Right", armHookGussetInnerRight: "Left" };
         selectStockView(sheetViews[node.key] ?? "Up");
       } else selectStockView(selectedStockView);
       renderedDetailsId = node.id;

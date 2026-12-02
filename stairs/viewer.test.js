@@ -2431,15 +2431,19 @@ test("the Fire pole module supports visibility, selection, details, placement an
   controls.restoreURL("?module=4&show=castle+fire-pole");
   assert.equal(controls.node("#view-notice").hidden, true);
   assert.equal(controls.node("#fire-pole-notice").hidden, false);
-  assert.match(controls.node("#fire-pole-notice").textContent, /Battlement estimated at 36/);
+  assert.match(controls.node("#fire-pole-notice").textContent,
+    /battlement are estimated: 24 in high with 8 in notches and a 36 in landing end/);
   assert.match(controls.node("#fire-pole-notice").textContent, /1 1\/2 in diameter/);
-  assert.match(controls.node("#fire-pole-notice").textContent, /top 121 in above floor; 24 in outside castle wall/);
+  assert.match(controls.node("#fire-pole-notice").textContent,
+    /battlement spans 180 degrees with no access gap; the fire pole is directly opposite the stairway/);
+  assert.match(controls.node("#fire-pole-notice").textContent, /top 132 3\/4 in above floor; 24 in outside castle wall/);
   assert.equal(controls.node("#parts-module").value, "4");
   assert.ok(controls.geometry.positions.length);
   assert.equal(controls.mainViewer.batches[3].footprint.positions.length, 0);
   const inventory = new PartInventory(model.partTree), groups = inventory.filter({ moduleNumber: 4 }).groups;
   assert.equal(controls.node("#parts-groups").children.length, groups.length);
-  for (const key of ["baseSocket", "topSocketBoltHead", "topSocketBoltNut"]) {
+  for (const key of ["baseSocket", "topSocketBoltHead", "topSocketBoltNut", "hookLeft", "hookRight",
+    "armHookGussetLeft", "armHookGussetRight", "armHookGussetInnerLeft", "armHookGussetInnerRight"]) {
     const group = groups.find(group => group.locations.some(location => location.id.endsWith(`/${key}`)));
     controls.node("#parts-groups").children[groups.indexOf(group)].dispatch("click");
     const part = controls.url.searchParams.get("part");
@@ -2447,6 +2451,9 @@ test("the Fire pole module supports visibility, selection, details, placement an
     controls.node("#details-tab").dispatch("click");
     assert.equal(controls.node("#part-details-error").hidden, true);
     assert.equal(controls.node("#part-view-layout").hidden, false);
+    if (key.startsWith("armHookGusset")) {
+      assert.match(controls.node("#part-view-selected-name").textContent, /face/);
+    }
     controls.node("#placement-tab").dispatch("click");
     assert.equal(controls.node("#part-details-error").hidden, true);
     assert.equal(controls.node("#part-view-layout").hidden, false);

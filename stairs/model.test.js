@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   Board, OneByFour, NotchedBoard, Siding, Tread, BentPlywood, ProfiledPlywood, SUPPORT_BEAM_TOP_HEIGHT, SpindleShim, Caster, CASTER_DIMENSIONS, ThreadedFlange, THREADED_FLANGE_DIMENSIONS, MendingPlate, INNER_RADIUS,
-  ThreadedInsert, THREADED_INSERT_DIMENSIONS, FIRE_POLE_DIMENSIONS,
+  ThreadedInsert, THREADED_INSERT_DIMENSIONS, FIRE_POLE_DIMENSIONS, CASTLE_DIMENSIONS,
   buildStairway, combineGeometries, PINE, DOUGLAS_FIR, PLYWOOD, PARTICLE_BOARD, TOTAL_HEIGHT,
   PANEL_STIFFENER_THICKNESS, PANEL_STIFFENER_WIDTH, PANEL_STIFFENER_BOTTOM_HEIGHT,
   PANEL_SUPPORT_BLOCK_BOTTOM_HEIGHT, PANEL_SUPPORT_BLOCK_LENGTH, Spindle,
@@ -27,13 +27,16 @@ test("the optional fire pole is a separate module behind the castle without chan
     assert.deepEqual(scene.createNodeGeometry(module.id), stairway.createNodeGeometry(module.id));
   }
   const d = FIRE_POLE_DIMENSIONS, module = scene.modules[3], origin = module.placement.slice(12, 15);
-  close(Math.hypot(origin[0], origin[2]), scene.innerRadius + d.wallOffset);
-  close(Math.atan2(-origin[2], origin[0]), -Math.PI * 3 / 4);
+  const heading = (Math.atan2(-origin[2], origin[0]) + 2 * Math.PI) % (2 * Math.PI);
+  const wallRadius = scene.innerRadius + CASTLE_DIMENSIONS.landingExtension *
+    ((2 * Math.PI - heading) / (1.5 * Math.PI)) ** 3;
+  close(Math.hypot(origin[0], origin[2]), wallRadius + d.wallOffset);
+  close(heading, 5 * Math.PI / 4);
   const pole = scene.createNodeGeometry("stairway/module-4/pole");
   const ys = Array.from(pole.positions).filter((_, i) => i % 3 === 1);
   close(Math.min(...ys), 0.75);
-  close(Math.max(...ys), 121);
-  close(Math.max(...ys) - module.dimensions.roofHeight, 36);
+  close(Math.max(...ys), 132.75);
+  close(Math.max(...ys) - module.dimensions.roofHeight, 47.75);
   const localPole = module.pieces.find(piece => piece.key === "pole").part.createGeometry();
   for (const axis of [0, 2]) {
     const coordinates = Array.from(localPole.positions).filter((_, i) => i % 3 === axis);
@@ -41,16 +44,9 @@ test("the optional fire pole is a separate module behind the castle without chan
     close(Math.max(...coordinates), 0.75);
   }
   for (const key of ["hookLeft", "hookRight"]) {
-    const hook = scene.createNodeGeometry(`stairway/module-4/${key}`);
-    const bottom = [];
-    for (let i = 0; i < hook.positions.length; i += 3) {
-      if (Math.abs(hook.positions[i + 1] - scene.totalHeight) < 1e-4) {
-        bottom.push([hook.positions[i], hook.positions[i + 2]]);
-      }
-    }
-    assert.ok(bottom.length);
-    assert.ok(bottom.every(point => Math.hypot(...point) < scene.innerRadius),
-      "The hook feet bear inside the castle roof perimeter.");
+    const leg = scene.createNodeGeometry(`stairway/module-4/${key}`);
+    const heights = Array.from(leg.positions).filter((_, i) => i % 3 === 1);
+    close(Math.min(...heights), scene.totalHeight, 1e-4);
   }
 });
 
@@ -59,7 +55,7 @@ test("fire pole socket blocks and stock profiles match the provisional construct
   const module = model.modules[3], inventory = new PartInventory(model.partTree);
   assert.deepEqual(inventory.issues, []);
   const descriptions = new Map(module.pieces.map(piece => [piece.key, piece.getDescription()]));
-  assert.equal(descriptions.get("baseCrossPiece").cutLength, 72);
+  assert.equal(descriptions.get("baseCrossPiece").cutLength, 48);
   assert.equal(descriptions.has("baseStemUpper"), false);
   for (const key of ["baseSocket", "topSocket"]) {
     assert.equal(descriptions.get(key).cutLength, 6);
@@ -97,16 +93,76 @@ test("fire pole socket blocks and stock profiles match the provisional construct
     }
     if (piece.kind !== "hardware") assert.equal(model.partTree.getStockViews(piece.id).length, 6);
   }
-  const gussets = module.pieces.filter(piece => piece.kind === "plywood");
-  assert.equal(gussets.length, 9);
+  const gussets = module.pieces.filter(piece => piece.kind === "plywood" && !piece.key.startsWith("armHookGusset"));
+  assert.equal(gussets.length, 7);
   for (const piece of gussets) {
     assert.equal(piece.part.thickness, 0.375);
     assert.equal(piece.part.width, 12);
     assert.equal(piece.part.outline.length, 3);
   }
-  assert.match(module.assumptions, /Battlement estimated at 36/);
+  assert.match(module.assumptions, /battlement are estimated: 24 in high with 8 in notches and a 36 in landing end/);
   assert.equal(model.createFootprintGeometry(null, false, true, 0, 4).positions.length, 0);
   assert.ok(model.modules[3].estimatedWeightLb > 0);
+});
+
+test("fire pole extended stem reaches 12 inches toward the castle without moving the compact rear frame", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const module = model.modules[3], depths = [];
+  for (const piece of module.pieces) {
+    const geometry = transformGeometry(piece.part.createGeometry(), piece.transform);
+    for (let i = 0; i < geometry.positions.length; i += 3) {
+      if (geometry.positions[i + 1] <= 0.7501) depths.push(geometry.positions[i + 2]);
+    }
+  }
+  close(Math.min(...depths), -12, 1e-4);
+  close(Math.max(...depths), 22.25, 1e-4);
+  close(Math.max(...depths) - Math.min(...depths), 34.25, 1e-4);
+  const stem = module.pieces.find(piece => piece.key === "baseStemLower");
+  close(stem.transform[14], -12);
+  const crossPiece = module.pieces.find(piece => piece.key === "baseCrossPiece");
+  const geometry = transformGeometry(crossPiece.part.createGeometry(), crossPiece.transform);
+  const widths = Array.from(geometry.positions).filter((_, i) => i % 3 === 0);
+  close(Math.max(...widths) - Math.min(...widths), 48);
+  assert.equal(module.pieces.find(piece => piece.key === "topCrossPieceUpper").part.length, 36);
+});
+
+test("fire pole shortened arms place both legs inside the battlement inner face", () => {
+  const model = buildStairway(undefined, { includeFirePole: true }), clearances = [];
+  for (const side of ["Left", "Right"]) {
+    const geometry = model.createNodeGeometry(`stairway/module-4/hook${side}`);
+    for (let i = 0; i < geometry.positions.length; i += 3) {
+      const [x, , z] = geometry.positions.slice(i, i + 3);
+      const heading = (Math.atan2(-z, x) + 2 * Math.PI) % (2 * Math.PI);
+      const wallRadius = INNER_RADIUS + CASTLE_DIMENSIONS.landingExtension *
+        ((2 * Math.PI - heading) / (1.5 * Math.PI)) ** 3;
+      const innerRadius = wallRadius -
+        (CASTLE_DIMENSIONS.battlementThickness - CASTLE_DIMENSIONS.battlementOverhang);
+      clearances.push(innerRadius - Math.hypot(x, z));
+    }
+  }
+  assert.ok(Math.min(...clearances) > 0, "Both legs clear the battlement's inner face.");
+  assert.ok(Math.min(...clearances) < 1, "The shorter arms still stop near the battlement.");
+});
+
+test("fire pole raised support fits a four-inch-increment pole without raising the arms", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
+  for (const side of ["Left", "Right"]) {
+    const geometry = model.createNodeGeometry(`stairway/module-4/arm${side}`), heights = [];
+    for (let i = 1; i < geometry.positions.length; i += 3) heights.push(geometry.positions[i]);
+    close(Math.min(...heights), TOTAL_HEIGHT + CASTLE_DIMENSIONS.battlementHeight + 0.5, 1e-4);
+    const leg = pieces.get(`hook${side}`);
+    assert.ok(leg.part.length < 25, "The roof-contact leg shortens with the lowered arm.");
+  }
+  close(pieces.get("topCrossPieceUpper").transform[13], 132.75);
+  const pole = model.createNodeGeometry("stairway/module-4/pole"), heights = [];
+  for (let i = 1; i < pole.positions.length; i += 3) heights.push(pole.positions[i]);
+  close(Math.max(...heights), 132.75);
+  const length = Math.max(...heights) - Math.min(...heights);
+  close(length, 132);
+  close(length % 4, 0);
+  assert.ok(Math.abs(Math.max(...heights) - TOTAL_HEIGHT - 48) <= 2);
+  assert.ok(pieces.get("pole").getDescription().specifications.includes("Length: 132 in"));
 });
 
 test("splitting the fire pole module translates every piece together without changing its orientation", () => {
@@ -245,36 +301,96 @@ test("fire pole bolt heads and opposite nuts are hexagonal, coaxial and outside 
   }
 });
 
-test("fire pole roof-contact legs have square ends, meet the arms at right angles and rest on the roof", () => {
+test("fire pole roof-contact gusset pairs clear the estimated castle battlement", () => {
   const model = buildStairway(undefined, { includeFirePole: true });
   const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
-  const place = (matrix, point) => [0, 1, 2].map(axis => matrix[12 + axis] +
-    point.reduce((sum, value, i) => sum + matrix[i * 4 + axis] * value, 0));
+  const castle = model.createCastleGeometry();
   for (const side of ["Left", "Right"]) {
-    const leg = pieces.get(`hook${side}`), arm = pieces.get(`arm${side}`);
-    const description = leg.getDescription();
-    const ends = description.edgeCuts.filter(cut => cut.axis === "length");
-    assert.equal(ends.length, 2);
-    for (const cut of ends) {
-      close(cut.miterDegrees, 0);
-      close(cut.bevelDegrees, 0);
+    for (const key of ["armHookGusset", "armHookGussetInner"]) {
+      const member = pieces.get(`${key}${side}`);
+      const description = member.getDescription();
+      assert.equal(description.outline.length, 4, "Each sandwich face is a rectangle without a clearance cut-out.");
+      const section = transformGeometry(castle, inverseTransform(model.getPieceTransform(member.id)));
+      for (let i = 0; i < castle.indices.length; i += 3) {
+        const indices = Array.from(castle.indices.slice(i, i + 3));
+        if (!indices.some(index => castle.positions[index * 3 + 1] > TOTAL_HEIGHT)) continue;
+        let polygon = indices.map(index => Array.from(section.positions.slice(index * 3, index * 3 + 3)));
+        for (const [face, sign] of [[0, 1], [member.part.thickness, -1]]) {
+          polygon = polygon.flatMap((a, j) => {
+            const b = polygon[(j + 1) % polygon.length];
+            const da = sign * (a[1] - face), db = sign * (b[1] - face);
+            return [
+              ...(da >= 0 ? [a] : []),
+              ...((da >= 0) !== (db >= 0)
+                ? [a.map((value, axis) => value + (b[axis] - value) * da / (da - db))] : []),
+            ];
+          });
+        }
+        assert.ok(contactArea(polygon.map(([x, , z]) => [x, z]), member.part.outline.map(edge => edge.from)) < 1e-5,
+          `${member.key}: the full plywood thickness clears the battlement without intersecting its surfaces`);
+      }
     }
-    assert.deepEqual(new Set(description.outline.map(edge => edge.from[0])),
-      new Set([0, leg.part.length]), `${side}: the rendered outline has square ends too`);
-    const inverse = inverseTransform(arm.transform);
-    for (const y of [0, leg.part.thickness]) for (const z of [0, leg.part.width]) {
-      const contact = place(inverse, place(leg.transform, [leg.part.length, y, z]));
-      close(contact[0], arm.part.length - z);
-      close(contact[1], y);
-      close(contact[2], 0);
-    }
-    const geometry = transformGeometry(leg.part.createGeometry(), leg.transform);
-    const ys = Array.from(geometry.positions).filter((_, i) => i % 3 === 1);
-    close(Math.min(...ys), model.totalHeight, 1e-4);
   }
 });
 
-test("fire pole arms and leaning contact legs share the side planes with outside triangular gussets", () => {
+test("fire pole inner-only 1x4 roof legs have square ends and a gusset on each side of the joint", () => {
+  const model = buildStairway(undefined, { includeFirePole: true });
+  const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
+  assert.ok([...pieces.keys()].every(key => !key.startsWith("battlement")),
+    "Outer stops, their gussets and bearing blocks have all been removed.");
+  const place = (matrix, point) => [0, 1, 2].map(axis => matrix[12 + axis] +
+    point.reduce((sum, value, i) => sum + matrix[i * 4 + axis] * value, 0));
+  for (const side of ["Left", "Right"]) {
+    const arm = pieces.get(`arm${side}`), inverse = inverseTransform(arm.transform);
+    const leg = pieces.get(`hook${side}`), stock = leg.getDescription().stock;
+    assert.equal(arm.getDescription().stock.nominalSize, "1x4");
+    close(arm.part.length, FIRE_POLE_DIMENSIONS.armLength);
+    assert.equal(stock.nominalSize, "1x4");
+    close(stock.thickness, 0.75);
+    close(stock.width, 3.5);
+    for (const cut of leg.getDescription().edgeCuts) {
+      close(cut.miterDegrees, 0);
+      close(cut.bevelDegrees, 0);
+    }
+    for (const y of [0, leg.part.thickness]) for (const z of [0, leg.part.width]) {
+      const joint = place(inverse, place(leg.transform, [leg.part.length, y, z]));
+      close(joint[0], arm.part.length - z);
+      close(joint[1], y);
+      close(joint[2], 0);
+    }
+    const geometry = model.createNodeGeometry(leg.id), heights = [];
+    for (let i = 1; i < geometry.positions.length; i += 3) heights.push(geometry.positions[i]);
+    close(Math.min(...heights), TOTAL_HEIGHT, 1e-4);
+    for (let i = 0; i < geometry.positions.length; i += 3) {
+      const [x, y, z] = geometry.positions.slice(i, i + 3);
+      if (Math.abs(y - TOTAL_HEIGHT) < 1e-4) {
+        assert.ok(Math.hypot(x, z) < INNER_RADIUS, "The inner leg bears on the roof inside the original circle.");
+      }
+    }
+    const faces = ["armHookGusset", "armHookGussetInner"].map(prefix => {
+      const gusset = pieces.get(`${prefix}${side}`);
+      close(gusset.part.thickness, 0.375);
+      assert.equal(gusset.part.outline.length, 4);
+      close(gusset.part.length, leg.part.width);
+      close(gusset.part.width, 12);
+      const vertices = gusset.part.outline.map(edge => place(inverse,
+        place(gusset.transform, [edge.from[0], 0, edge.from[1]])));
+      assert.equal(vertices.filter(point => Math.abs(point[0] - arm.part.length) < 1e-5).length, 2);
+      assert.equal(vertices.filter(point => Math.abs(point[2] - arm.part.width) < 1e-5).length, 2);
+      assert.ok(Math.min(...vertices.map(point => point[2])) < -8,
+        "The rectangle extends more than 8 inches below the arm along the vertical.");
+      close(arm.part.length - Math.min(...vertices.map(point => point[0])), leg.part.width);
+      const lower = place(inverse, place(gusset.transform, [0, 0, 0]))[1];
+      return [lower, lower + gusset.part.thickness];
+    }).sort((a, b) => a[0] - b[0]);
+    close(faces[0][0], -0.375);
+    close(faces[0][1], 0);
+    close(faces[1][0], arm.part.thickness);
+    close(faces[1][1], arm.part.thickness + 0.375);
+  }
+});
+
+test("fire pole arms retain their side-plane gussets and sandwich faces overlap both sides", () => {
   const model = buildStairway(undefined, { includeFirePole: true });
   const pieces = new Map(model.modules[3].pieces.map(piece => [piece.key, piece]));
   const dot = (a, b) => a.reduce((sum, value, i) => sum + value * b[i], 0);
@@ -285,28 +401,29 @@ test("fire pole arms and leaning contact legs share the side planes with outside
     return [0, member.part.thickness].reduce((area, face) => {
       const points = member.part.outline.map(edge =>
         place(inverse, place(member.transform, [edge.from[0], face, edge.from[1]])));
-      if (points.some(point => Math.abs(point[1]) > 1e-6)) return area;
+      if (points.some(point => Math.min(Math.abs(point[1]),
+        Math.abs(point[1] - gusset.part.thickness)) > 1e-6)) return area;
       return area + contactArea(points.map(([x, , z]) => [x, z]), gusset.part.outline.map(edge => edge.from));
     }, 0);
   };
   for (const [side, sign] of [["Left", -1], ["Right", 1]]) {
-    const frame = pieces.get(`side${side}`), arm = pieces.get(`arm${side}`), hook = pieces.get(`hook${side}`);
+    const frame = pieces.get(`side${side}`), arm = pieces.get(`arm${side}`);
     const normal = frame.transform.slice(4, 7), offset = dot(normal, frame.transform.slice(12, 15));
-    for (const member of [arm, hook]) {
-      close(dot(normal, member.transform.slice(4, 7)), -1);
-      close(dot(normal, member.transform.slice(12, 15)), offset + frame.part.thickness);
+    close(dot(normal, arm.transform.slice(4, 7)), -1);
+    close(dot(normal, arm.transform.slice(12, 15)), offset + frame.part.thickness);
+    const gusset = pieces.get(`armSideGusset${side}`);
+    close(dot(normal, gusset.transform.slice(4, 7)), sign);
+    close(dot(normal, gusset.transform.slice(12, 15)), offset + (sign > 0 ? frame.part.thickness : 0));
+    for (const member of [frame, arm]) {
+      assert.ok(contact(member, gusset) > 0.1, `${side}: ${gusset.key} overlaps ${member.key}`);
     }
-    for (const [joint, members] of [["Side", [frame, arm]], ["Hook", [arm, hook]]]) {
-      const gusset = pieces.get(`arm${joint}Gusset${side}`);
-      close(dot(normal, gusset.transform.slice(4, 7)), sign);
-      close(dot(normal, gusset.transform.slice(12, 15)), offset + (sign > 0 ? frame.part.thickness : 0));
-      for (const member of members) {
-        assert.ok(contact(member, gusset) > 0.1, `${side}: ${gusset.key} overlaps ${member.key}`);
-      }
+    for (const face of ["", "Inner"]) {
+      const gusset = pieces.get(`armHookGusset${face}${side}`);
+      const leg = pieces.get(`hook${side}`);
+      close(contact(arm, gusset), arm.part.width * leg.part.width);
+      close(contact(leg, gusset), (gusset.part.width - arm.part.width) * leg.part.width);
     }
   }
-  const legs = ["Left", "Right"].map(side => pieces.get(`hook${side}`).transform.slice(0, 3));
-  assert.ok(dot(...legs) < 0.99, "The contact legs lean with their respective frame-side planes.");
 });
 
 test("fire pole upper gussets follow the upright edges and their adjoining cross-piece and arm edges", () => {
@@ -449,19 +566,92 @@ test("installed rendering, Details, inventory and footprints use shared Parts wi
   assert.ok(wooden.part.createStockGeometry().indices.length);
 });
 
-test("castle is a closed gray cylinder at the origin, separate from the part tree and stairway geometry", () => {
+test("castle has a widening footprint while preserving the circular stair wall and separate context geometry", () => {
   const model = buildStairway(), stairway = model.createGeometry(), castle = model.createCastleGeometry();
   assertBoardsGeometry(castle);
+  const floor = [];
   for (let i = 0; i < castle.positions.length; i += 3) {
     const [x, y, z] = castle.positions.slice(i, i + 3);
-    close(Math.hypot(x, z), INNER_RADIUS);
-    assert.ok(y === 0 || y === TOTAL_HEIGHT);
+    if (y !== 0) continue;
+    const radius = Math.hypot(x, z), angle = Math.atan2(-z, x);
+    floor.push([x, -z]);
+    if (angle >= 0 && angle < Math.PI / 2 - 1e-6) close(radius, INNER_RADIUS);
+    else assert.ok(radius >= INNER_RADIUS - 1e-5);
     assert.deepEqual(Array.from(castle.colors.slice(i, i + 3)), [0.5, 0.5, 0.5]);
   }
-  close(meshVolume(castle) / (Math.PI * INNER_RADIUS ** 2 * TOTAL_HEIGHT), 1, 0.0001);
+  assert.ok(floor.some(([x, north]) => Math.abs(x) < 1e-5 &&
+    Math.abs(north - INNER_RADIUS - CASTLE_DIMENSIONS.landingExtension) < 1e-5));
+  assert.ok(floor.some(([x, north]) => Math.abs(x) < 1e-5 && Math.abs(north - INNER_RADIUS) < 1e-5));
+  assert.ok(meshVolume(castle) > Math.PI * INNER_RADIUS ** 2 * TOTAL_HEIGHT);
   assert.ok(castle.grain.every(value => value === 0));
   assert.ok(!model.partTree.getLeaves().some(node => /castle/i.test(node.id)));
   assert.deepEqual(model.createGeometry(), stairway);
+});
+
+test("castle battlement is thick and overhangs the back roof edge with open notches and a taller landing end", () => {
+  const castle = buildStairway().createCastleGeometry(), d = CASTLE_DIMENSIONS;
+  const heights = new Set(), radii = [], offsets = [];
+  for (let i = 0; i < castle.positions.length; i += 3) {
+    const [x, y, z] = castle.positions.slice(i, i + 3);
+    if (y <= TOTAL_HEIGHT) continue;
+    heights.add(y - TOTAL_HEIGHT);
+    const angle = Math.atan2(-z, x);
+    const heading = angle < 0 ? angle + 2 * Math.PI : angle;
+    assert.ok(heading >= Math.PI / 2 - 1e-6 && heading <= 1.5 * Math.PI + 1e-6,
+      "The battlement stays on the back half, leaving the stair-side roof edge open.");
+    const wallRadius = INNER_RADIUS + d.landingExtension *
+      ((2 * Math.PI - heading) / (1.5 * Math.PI)) ** 3;
+    const offset = Math.hypot(x, z) - wallRadius;
+    offsets.push(offset);
+    assert.ok(Math.abs(offset - d.battlementOverhang) < 1e-5 ||
+      Math.abs(offset - (d.battlementOverhang - d.battlementThickness)) < 1e-5,
+    "The outer face projects beyond the widening wall, while the inner face sits over the roof.");
+    if (y === TOTAL_HEIGHT + d.battlementEndHeight) {
+      assert.ok(heading < Math.PI, "The tall end is beside the upper landing.");
+    }
+    radii.push(Math.hypot(x, z));
+  }
+  assert.deepEqual([...heights].sort((a, b) => a - b),
+    [d.battlementHeight - d.battlementNotchDepth, d.battlementHeight, d.battlementEndHeight]);
+  close(Math.max(...offsets), d.battlementOverhang);
+  close(Math.max(...offsets) - Math.min(...offsets), d.battlementThickness);
+  assert.ok(Math.min(...offsets) < 0 && Math.max(...offsets) > 0,
+    "The battlement straddles the castle wall instead of sitting entirely inside or outside it.");
+  assert.ok(Math.max(...radii) - Math.min(...radii) > 10);
+  for (let i = 0; i < castle.indices.length; i += 3) {
+    const triangle = Array.from(castle.indices.slice(i, i + 3), index =>
+      Array.from(castle.positions.slice(index * 3, index * 3 + 3)));
+    if (triangle.some(point => point[1] > TOTAL_HEIGHT)) {
+      assert.ok(triangle.every(point => point[1] >= TOTAL_HEIGHT),
+        "The battlement starts at the flat roof, not the floor.");
+    }
+  }
+});
+
+test("castle battlement spans a full semicircle with the fire pole directly opposite the stairway", () => {
+  const model = buildStairway(undefined, { includeFirePole: true }), castle = model.createCastleGeometry();
+  const headings = [];
+  for (let i = 0; i < castle.positions.length; i += 3) {
+    if (castle.positions[i + 1] <= TOTAL_HEIGHT) continue;
+    headings.push((Math.atan2(-castle.positions[i + 2], castle.positions[i]) + 2 * Math.PI) % (2 * Math.PI));
+  }
+  close(Math.min(...headings), Math.PI / 2);
+  close(Math.max(...headings), 1.5 * Math.PI);
+  const sorted = [...new Set(headings)].sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i++) {
+    assert.ok(sorted[i] - sorted[i - 1] <= Math.PI / 180 + 1e-5,
+      "The battlement follows the entire back semicircle without an access gap.");
+  }
+  const point = angle => {
+    const radius = INNER_RADIUS + CASTLE_DIMENSIONS.landingExtension *
+      ((2 * Math.PI - angle) / (1.5 * Math.PI)) ** 3;
+    return [radius * Math.cos(angle), radius * Math.sin(angle)];
+  };
+  const origin = model.modules[3].placement.slice(12, 15);
+  const heading = (Math.atan2(-origin[2], origin[0]) + 2 * Math.PI) % (2 * Math.PI);
+  close(heading, Math.PI / 4 + Math.PI);
+  const wall = point(heading);
+  close(Math.hypot(origin[0] - wall[0], -origin[2] - wall[1]), FIRE_POLE_DIMENSIONS.wallOffset);
 });
 
 test("flat arc-cut plywood retains analytic bounds and volume with bounded-error closed meshes", () => {

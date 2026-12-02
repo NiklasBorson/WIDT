@@ -7,6 +7,16 @@ export const STEP_COUNT = 9;
 export const MODULE_COUNT = 3;
 export const INNER_ARC_LENGTH = 60.5;
 export const INNER_RADIUS = INNER_ARC_LENGTH * 2 / Math.PI;
+// Photo/sketch estimates; the stair-adjacent radius and roof height remain measured dimensions.
+export const CASTLE_DIMENSIONS = Object.freeze({
+  landingExtension: 20,
+  battlementThickness: 12,
+  battlementOverhang: 6,
+  battlementHeight: 24,
+  battlementNotchDepth: 8,
+  battlementBayWidth: 12,
+  battlementEndHeight: 36,
+});
 export const FRAME_THICKNESS = 0.75;
 export const FRAME_WIDTH = 3.5;
 export const RISER_THICKNESS = 1 / 4;
@@ -259,13 +269,50 @@ export function combineGeometries(geometries) {
 
 let castleGeometry;
 
+function castleBackRadius(angle) {
+  const remaining = (2 * Math.PI - angle) / (1.5 * Math.PI);
+  return INNER_RADIUS + CASTLE_DIMENSIONS.landingExtension * remaining ** 3;
+}
+
+function castleBackPoint(angle, inset = 0) {
+  const radius = castleBackRadius(angle) - inset;
+  return [radius * Math.cos(angle), radius * Math.sin(angle)];
+}
+
 function createCastleGeometry() {
   if (!castleGeometry) {
-    const footprint = tessellateOutline([{
-      type: "arc", center: [0, 0], radius: INNER_RADIUS, startAngle: 0, sweepRadians: Math.PI * 2,
-    }]);
-    castleGeometry = extrudeFootprint(footprint, 0, TOTAL_HEIGHT, [0.5, 0.5, 0.5],
-      { direction: [0, 1, 0], endFaces: [], solidColor: true });
+    const d = CASTLE_DIMENSIONS, footprint = [], increment = Math.PI / 180;
+    for (let degree = 0; degree <= 90; degree++) {
+      const angle = degree * increment;
+      footprint.push([INNER_RADIUS * Math.cos(angle), INNER_RADIUS * Math.sin(angle)]);
+    }
+    // The landing return steps outward, then the back wall gradually rejoins the stair circle.
+    for (let degree = 90; degree < 360; degree++) footprint.push(castleBackPoint(degree * increment));
+    const grain = { direction: [0, 1, 0], endFaces: [], solidColor: true };
+    const geometries = [extrudeFootprint(footprint, 0, TOTAL_HEIGHT, [0.5, 0.5, 0.5], grain, true)];
+    let wallLength = 0;
+    for (let degree = 90; degree < 270; degree++) {
+      const a = castleBackPoint(degree * increment), b = castleBackPoint((degree + 1) * increment);
+      wallLength += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    }
+    const sweep = Math.PI;
+    const bayCount = Math.max(3, 2 * Math.round((wallLength / d.battlementBayWidth - 1) / 2) + 1);
+    for (let bay = 0; bay < bayCount; bay++) {
+      const start = Math.PI / 2 + sweep * bay / bayCount;
+      const end = Math.PI / 2 + sweep * (bay + 1) / bayCount;
+      const segments = Math.ceil((end - start) / increment);
+      const outer = [], inner = [];
+      for (let i = 0; i <= segments; i++) {
+        const angle = start + (end - start) * i / segments;
+        outer.push(castleBackPoint(angle, -d.battlementOverhang));
+        inner.push(castleBackPoint(angle, d.battlementThickness - d.battlementOverhang));
+      }
+      const height = bay === 0 ? d.battlementEndHeight
+        : d.battlementHeight - (bay % 2 ? d.battlementNotchDepth : 0);
+      geometries.push(extrudeFootprint([...outer, ...inner.reverse()], TOTAL_HEIGHT, height,
+        [0.43, 0.43, 0.43], grain, true));
+    }
+    castleGeometry = combineGeometries(geometries);
   }
   return castleGeometry;
 }
@@ -3232,9 +3279,14 @@ export class Step {
 }
 
 export const FIRE_POLE_DIMENSIONS = Object.freeze({
-  diameter: 1.5, topHeight: 121, wallOffset: 24,
-  baseWidth: 72, topWidth: 36, baseDepth: 48, armLength: 48, baseSocketLength: 6, topSocketLength: 6,
-  roofHeight: TOTAL_HEIGHT, battlementHeight: 36, gussetWidth: 12, plywoodThickness: 3 / 8,
+  diameter: 1.5,
+  topHeight: FRAME_THICKNESS + Math.round((TOTAL_HEIGHT + 48 - FRAME_THICKNESS) / 4) * 4,
+  wallOffset: 24,
+  baseWidth: 48, topWidth: 36, baseFrameDepth: 24, baseStemReach: 12, armLength: 43,
+  baseSocketLength: 6, topSocketLength: 6,
+  roofHeight: TOTAL_HEIGHT, battlementHeight: CASTLE_DIMENSIONS.battlementEndHeight,
+  armClearance: 0.5,
+  gussetWidth: 12, plywoodThickness: 3 / 8,
 });
 
 class FirePoleBoard extends Board {
@@ -3279,7 +3331,7 @@ class FirePoleBoard extends Board {
 
 function createFirePoleModule() {
   const d = FIRE_POLE_DIMENSIONS, t = FRAME_THICKNESS, w = FRAME_WIDTH;
-  const heading = Math.PI * 5 / 4, radius = INNER_RADIUS + d.wallOffset;
+  const heading = 5 * Math.PI / 4, radius = castleBackRadius(heading) + d.wallOffset;
   const placement = placementMatrix([
     [-Math.sin(heading), 0, -Math.cos(heading)], [0, 1, 0],
     [Math.cos(heading), 0, -Math.sin(heading)],
@@ -3293,18 +3345,26 @@ function createFirePoleModule() {
   };
   const flat = (origin, axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) =>
     placementMatrix(axes, origin);
-  const rise = d.topHeight + t, depth = d.baseDepth - w;
+  const rise = d.topHeight + t;
+  let depth = d.baseFrameDepth - w;
+  // Keep the rear frame footprint unchanged when extending the stem toward the castle.
+  for (let i = 0; i < 5; i++) {
+    const slope = Math.hypot(rise, depth);
+    const error = depth + w + d.plywoodThickness * rise / slope - d.baseFrameDepth;
+    depth -= error / (1 - d.plywoodThickness * rise * depth / slope ** 3);
+  }
+  const frameDepth = depth + w;
   const slopeLength = Math.hypot(rise, depth);
   const normal = [0, depth / slopeLength, rise / slopeLength];
   const frameFaceAxes = [[1, 0, 0], normal, [0, -normal[2], normal[1]]];
   // Clear the sloping gussets at the upper back edge of the square cross-piece.
   const baseCrossSetback = t * depth / rise;
   add("baseCrossPiece", "Fire pole - base cross-piece", {
-    length: d.baseWidth, placement: flat([-d.baseWidth / 2, 0, d.baseDepth - w * 1.5 - baseCrossSetback]),
+    length: d.baseWidth, placement: flat([-d.baseWidth / 2, 0, frameDepth - w * 1.5 - baseCrossSetback]),
   });
   add("baseStemLower", "Fire pole - lower base stem", {
-    length: d.baseDepth - w - baseCrossSetback,
-    placement: flat([w / 2, 0, -w / 2], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]),
+    length: depth - baseCrossSetback + d.baseStemReach - w / 2,
+    placement: flat([w / 2, 0, -d.baseStemReach], [[0, 0, 1], [0, 1, 0], [-1, 0, 0]]),
   });
   add("baseSocket", "Fire pole - 6-inch 2x4 bottom socket block", {
     length: d.baseSocketLength, thickness: TWO_BY_FOUR_STOCK.thickness,
@@ -3314,7 +3374,7 @@ function createFirePoleModule() {
   add("baseJointGusset", "Fire pole - base T-joint gusset", {
     length: d.gussetWidth, width: d.gussetWidth, thickness: d.plywoodThickness, plywood: true,
     outline: [[0, d.gussetWidth], [d.gussetWidth / 2, 0], [d.gussetWidth, d.gussetWidth]],
-    placement: flat([-d.gussetWidth / 2, t, d.baseDepth - w / 2 - d.gussetWidth - baseCrossSetback]),
+    placement: flat([-d.gussetWidth / 2, t, frameDepth - w / 2 - d.gussetWidth - baseCrossSetback]),
   });
   add("topCrossPieceUpper", "Fire pole - top cross-piece", {
     length: d.topWidth, placement: flat([-d.topWidth / 2, d.topHeight, -w / 2]),
@@ -3383,43 +3443,47 @@ function createFirePoleModule() {
       armAlong[2] * armThickness[0] - armAlong[0] * armThickness[2],
       armAlong[0] * armThickness[1] - armAlong[1] * armThickness[0],
     ];
-    const armOrigin = inSidePlane(d.topHeight + t - w * armWidth[1], 0);
+    const armBottom = d.roofHeight + CASTLE_DIMENSIONS.battlementHeight + d.armClearance;
+    const armOrigin = inSidePlane(armBottom - Math.min(0, armThickness[1] * t), 0);
+    const armPlacement = flat(armOrigin, [armAlong, armThickness, armWidth]);
     add(`arm${side}`, "Fire pole - roof arm", {
-      length: d.armLength, placement: flat(armOrigin, [armAlong, armThickness, armWidth]),
+      length: d.armLength, placement: armPlacement,
     });
-    const hookAlong = armWidth;
-    const hookWidth = armAlong.map(value => -value);
+    const hookAlong = armWidth, hookWidth = armAlong.map(value => -value);
     const hookLength = (armOrigin[1] + Math.min(0, armThickness[1] * t) - d.roofHeight) / hookAlong[1];
     const hookOrigin = armOrigin.map((value, i) =>
       value + armAlong[i] * d.armLength - hookAlong[i] * hookLength);
     add(`hook${side}`, "Fire pole - roof-contact leg", {
       length: hookLength, placement: flat(hookOrigin, [hookAlong, armThickness, hookWidth]),
     });
+    for (const [faceName, face] of [
+      ["", sign < 0 ? t : -d.plywoodThickness],
+      ["Inner", sign < 0 ? -d.plywoodThickness : t],
+    ]) {
+      add(`armHookGusset${faceName}${side}`, "Fire pole - arm hook gusset", {
+        length: w, width: d.gussetWidth,
+        plywood: true, thickness: d.plywoodThickness,
+        placement: composeTransforms(armPlacement,
+          flat([d.armLength - w, face, w - d.gussetWidth])),
+      });
+    }
     const outerNormal = thicknessAxis.map(value => sign * value);
     const gussetWidth = armWidth.map(value => -sign * value);
     const edgeOrigin = origin.map((value, i) => value + thicknessAxis[i] * (sign > 0 ? t : 0));
     const edgeWidth = along.reduce((sum, value, i) => sum + value * armWidth[i], 0);
     const edgeStartWidth = edgeOrigin.reduce((sum, value, i) => sum + (value - armOrigin[i]) * armWidth[i], 0);
     const armCorner = edgeOrigin.map((value, i) => value + along[i] * (w - edgeStartWidth) / edgeWidth);
-    const hookCorner = armOrigin.map((value, i) => value +
-      armWidth[i] * w + thicknessAxis[i] * (sign > 0 ? 0 : -t));
     const edgeLean = -d.gussetWidth * along.reduce((sum, value, i) => sum + value * armAlong[i], 0) / edgeWidth;
     const nearOffset = Math.min(0, edgeLean);
-    for (const [joint, corner, offset, points] of [
-      ["Side", armCorner, nearOffset,
-        [[-nearOffset, 0], [d.gussetWidth - nearOffset, 0], [edgeLean - nearOffset, d.gussetWidth]]],
-      ["Hook", hookCorner, d.armLength - d.gussetWidth,
-        [[0, 0], [d.gussetWidth, 0], [d.gussetWidth, d.gussetWidth]]],
-    ]) {
-      const outline = sign > 0 ? points : points.map(([x, y]) => [x, d.gussetWidth - y]).reverse();
-      add(`arm${joint}Gusset${side}`, `Fire pole - arm ${joint.toLowerCase()} gusset`, {
-        length: Math.max(...points.map(([x]) => x)), width: d.gussetWidth,
-        plywood: true, thickness: d.plywoodThickness, outline,
-        placement: flat(corner.map((value, i) => value +
-          armWidth[i] * (sign > 0 ? 0 : -d.gussetWidth) + armAlong[i] * offset),
-        [armAlong, outerNormal, gussetWidth]),
-      });
-    }
+    const sidePoints = [[-nearOffset, 0], [d.gussetWidth - nearOffset, 0], [edgeLean - nearOffset, d.gussetWidth]];
+    add(`armSideGusset${side}`, "Fire pole - arm side gusset", {
+      length: Math.max(...sidePoints.map(([x]) => x)), width: d.gussetWidth,
+      plywood: true, thickness: d.plywoodThickness,
+      outline: sign > 0 ? sidePoints : sidePoints.map(([x, y]) => [x, d.gussetWidth - y]).reverse(),
+      placement: flat(armCorner.map((value, i) => value +
+        armWidth[i] * (sign > 0 ? 0 : -d.gussetWidth) + armAlong[i] * nearOffset),
+      [armAlong, outerNormal, gussetWidth]),
+    });
     const cornerAlong = (d.topHeight + t - edgeOrigin[1]) / along[1];
     const topCorner = edgeOrigin.map((value, i) => value + along[i] * cornerAlong);
     const taper = -along[0] * d.gussetWidth / (along[1] * normal[2] - along[2] * normal[1]);
@@ -3466,8 +3530,16 @@ function createFirePoleModule() {
   return {
     name: "Fire pole", category: "fire-pole", startIndex: 0, steps: [], boards, placement,
     dimensions: d,
-    assumptions: "Concept only. Battlement estimated at 36 in above the 85 in roof; battlements and " +
-      "reinforced roof contacts are not modeled. Socket fit, arm joints, gussets and end cuts are provisional. " +
+    assumptions: `Concept only. Castle footprint and battlement are estimated: ${CASTLE_DIMENSIONS.battlementHeight} in high ` +
+      `with ${CASTLE_DIMENSIONS.battlementNotchDepth} in notches and a ${d.battlementHeight} in landing end above the ${d.roofHeight} in roof. ` +
+      `Battlement thickness ${CASTLE_DIMENSIONS.battlementThickness} in, projecting ${CASTLE_DIMENSIONS.battlementOverhang} in outside the castle wall. ` +
+      "The battlement spans 180 degrees with no access gap; the fire pole is directly opposite the stairway. " +
+      "Paired vertical rectangular plywood gussets sandwich the 1x4 roof-contact legs and arms. " +
+      `The ${d.armLength} in arms place the legs inside the estimated battlement's inner face. ` +
+      `Arm undersides clear the battlement top by ${d.armClearance} in, with vertically oriented arm-to-leg gussets. ` +
+      `The base stem extends ${d.baseStemReach} in past the pole centerline toward the castle. ` +
+      "The legs rest on the roof; no outer stops or battlement bearing blocks are modeled. " +
+      "Socket fit, arm joints, gussets and end cuts are provisional. " +
       "Fasteners, glue, material capacities and structural validation are not modeled.",
   };
 }
